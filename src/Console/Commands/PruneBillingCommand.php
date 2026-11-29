@@ -9,6 +9,7 @@ use Illuminate\Contracts\Config\Repository;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Lang;
+use Pushery\Billing\Enums\RetentionAction;
 use Pushery\Billing\Enums\RetentionClock;
 use Pushery\Billing\Enums\RetentionExecutor;
 use Pushery\Billing\Enums\WebhookEventState;
@@ -31,14 +32,18 @@ use Symfony\Component\Console\Formatter\OutputFormatter;
  * The retention clock. Personal data the package no longer needs is not data it may keep (GDPR Art. 5(1)(e)
  * — storage limitation), and "we never got round to deleting it" is not a retention policy.
  *
- * Two things age out:
+ * Three things age out:
  *
  * The stored webhook payloads. They are the package's largest store of personal data — a Stripe event
  * carries the customer's email, name, billing address and card last four — and they are kept for one reason
  * only: so a failed effect can be re-driven from what the provider already sent. Once the provider itself
  * has stopped redelivering (Stripe gives up after about three days), that reason has expired. Ninety days
- * is a generous default. The delivery row stays: it is the dedup that keeps a redelivery from being
- * processed twice, and it holds no personal data once the payload is gone.
+ * is a generous default.
+ *
+ * The delivery rows, once their payload is gone. A row is the dedup that keeps an event the provider sends
+ * again from being processed twice, and it holds no personal data once the payload is gone. Stripe's CLI
+ * resends an event for up to 30 days after it was created, so a row stays at least 31 days, and 90 by
+ * default. The handled effect runs of a delivery go after it.
  *
  * The retained financial rows of erased owners. They outlive the erasure because the law requires them
  * (§14b Abs. 1 UStG n. F. — eight years, the shipped default of 2920 days), and they go once it does not.
@@ -53,13 +58,16 @@ use Symfony\Component\Console\Formatter\OutputFormatter;
  * was the only place that disagreed — describing the unlawful variant as though it were what runs.
  *
  * Payments-only mode keeps the webhook deliveries and nothing else ({@see PaymentsModeSchema}), so there the
- * payloads are all that ages out.
+ * payloads and the delivery rows are all that ages out.
  */
 #[AsCommand(name: 'billing:prune')]
 final class PruneBillingCommand extends Command
 {
     /** The filings of the seller-reporting records, which leave a reporting period at a time. */
     private const string FILINGS = 'billing_reporting_filings';
+
+    /** The effect runs of the deliveries, one for each effect a delivery queued. */
+    private const string EFFECT_RUNS = 'billing_webhook_effect_runs';
 
     protected $signature = 'billing:prune {--dry-run : Report what would be pruned, delete nothing}';
 
@@ -116,10 +124,14 @@ final class PruneBillingCommand extends Command
             static fn (Builder $q): int => $dryRun ? $q->count() : $q->update(['payload' => null, 'last_error' => null, 'payload_removed_at' => Carbon::now()]),
         );
 
+        // The delivery rows past their own window, and the handled effect runs of the deliveries that have gone.
+        // Ahead of the payments-only return, because that mode keeps the deliveries as well.
+        [$deliveryCount, $runCount] = $this->pruneDeliveries($matrix, $payloadCutoff, $holds, $dryRun);
+
         // Payments-only mode keeps no financial record, no audit trail and no filing, so the payloads above are all
         // it ages out, and the tables the steps below read do not exist there.
         if ($manager->paymentsOnly()) {
-            $this->components->info(OutputFormatter::escape(($dryRun ? 'Would prune' : 'Pruned')." {$payloadCount} stored webhook payload(s); payments-only mode keeps no other records."));
+            $this->components->info(OutputFormatter::escape(($dryRun ? 'Would prune' : 'Pruned')." {$payloadCount} stored webhook payload(s), {$deliveryCount} webhook delivery row(s) and {$runCount} handled effect run(s); payments-only mode keeps no other records."));
 
             if ($dryRun) {
                 $this->reportRules($matrix, PaymentsModeSchema::TABLES);
@@ -267,7 +279,7 @@ final class PruneBillingCommand extends Command
 
         $verb = $dryRun ? 'Would prune' : 'Pruned';
 
-        $this->components->info(OutputFormatter::escape("{$verb} {$payloadCount} stored webhook payload(s), {$financialCount} retained financial record(s), {$auditCount} audit event(s), {$filingCount} reporting filing(s) and {$timePrunedCount} expired export document(s)."));
+        $this->components->info(OutputFormatter::escape("{$verb} {$payloadCount} stored webhook payload(s), {$deliveryCount} webhook delivery row(s), {$runCount} handled effect run(s), {$financialCount} retained financial record(s), {$auditCount} audit event(s), {$filingCount} reporting filing(s) and {$timePrunedCount} expired export document(s)."));
 
         if ($dryRun && $files->pending() > 0) {
             $this->components->info(OutputFormatter::escape("Would remove {$files->pending()} stored document file(s) with them."));
@@ -342,6 +354,68 @@ final class PruneBillingCommand extends Command
         $this->holdUnanswered = true;
 
         $this->components->error(OutputFormatter::escape($e->getMessage()));
+    }
+
+    /**
+     * Remove the delivery rows that have had their own window, then the handled effect runs whose delivery is gone.
+     *
+     * A row is the dedup that keeps an event a provider sends again from being processed twice, so it stays for the
+     * window of its rule, and never for less than the floor the matrix names. It goes once its payload is gone or
+     * goes in this run, when it was handled, none of its effect runs is pending or failed, and the host holds
+     * nothing in it. A replay skips an effect whose run is handled, so such a run goes only once its delivery has
+     * gone, or when it names none, after the same window.
+     *
+     * @return array{int, int} the delivery rows and the effect runs that leave, or that a dry run counts
+     */
+    private function pruneDeliveries(RetentionMatrix $matrix, Carbon $payloadCutoff, RetentionHoldGate $holds, bool $dryRun): array
+    {
+        $days = $matrix->ruleFor(OwnerScopedTables::SCRUBBED)?->rowDays;
+
+        if ($days === null) {
+            return [0, 0];
+        }
+
+        $cutoff = Carbon::now()->subDays(max(RetentionMatrix::WEBHOOK_EVENT_FLOOR_DAYS, $days));
+
+        $rows = BillingConnection::connection()->table(OwnerScopedTables::SCRUBBED)
+            ->where('status', WebhookEventState::Handled->value)
+            ->where('created_at', '<=', $cutoff)
+            // A payload that leaves in this run takes its row along, so a dry run counts that row as well.
+            ->where(static fn (Builder $payload): Builder => $payload->whereNull('payload')->orWhere('created_at', '<=', $payloadCutoff))
+            ->whereNotIn('id', WebhookEffectRun::model()::query()
+                ->select('delivery_id')
+                ->whereNotNull('delivery_id')
+                ->where('status', '!=', WebhookEventState::Handled->value));
+
+        $deliveries = $this->guarded(
+            OwnerScopedTables::SCRUBBED,
+            $rows,
+            $holds,
+            static fn (Builder $q): int => $dryRun ? $q->count() : $q->delete(),
+        );
+
+        // Once the seam has failed to answer, which rows leave is not known, so no run leaves either.
+        if ($this->holdUnanswered) {
+            return [$deliveries, 0];
+        }
+
+        $runs = BillingConnection::connection()->table(self::EFFECT_RUNS)
+            ->where('status', WebhookEventState::Handled->value)
+            ->where('created_at', '<=', $cutoff)
+            ->where(static function (Builder $gone) use ($rows, $dryRun): void {
+                $gone->whereNull('delivery_id')->orWhereNotExists(static fn (Builder $row): Builder => $row
+                    ->selectRaw('1')
+                    ->from(OwnerScopedTables::SCRUBBED)
+                    ->whereColumn(OwnerScopedTables::SCRUBBED.'.id', self::EFFECT_RUNS.'.delivery_id'));
+
+                // A dry run removes no row, so the runs of the rows a run would remove count as well. The query of
+                // those rows carries the host's hold by now, because guarded() narrowed it before it counted.
+                if ($dryRun) {
+                    $gone->orWhereIn('delivery_id', $rows->clone()->select('id'));
+                }
+            });
+
+        return [$deliveries, $this->guarded(self::EFFECT_RUNS, $runs, $holds, static fn (Builder $q): int => $dryRun ? $q->count() : $q->delete())];
     }
 
     /**
@@ -436,6 +510,14 @@ final class PruneBillingCommand extends Command
                 "{$rule->object}  <fg=gray>{$rule->action->value} · {$rule->clock->value}</>",
                 "{$window}  <fg=gray>".Lang::get($rule->basisKey).'</>',
             );
+
+            // A scrub that takes the row as well, after a window of its own, states that window on a line of its own.
+            if ($rule->rowDays !== null) {
+                $this->components->twoColumnDetail(
+                    "{$rule->object}  <fg=gray>".RetentionAction::Delete->value." · {$rule->clock->value}</>",
+                    "{$rule->rowDays} days  <fg=gray>".Lang::get($rule->rowBasisKey ?? $rule->basisKey).'</>',
+                );
+            }
         }
     }
 

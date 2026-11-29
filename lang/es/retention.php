@@ -10,5 +10,6 @@ return [
         'books' => 'Libros y asientos contables',
         'no_obligation' => 'Sin obligación de conservación',
         'delivery_replay' => 'Entregas del proveedor almacenadas, solo para reintentar un efecto fallido',
+        'delivery_dedup' => 'Registros de entregas y efectos, mientras un proveedor pueda reenviar un evento',
     ],
 ];

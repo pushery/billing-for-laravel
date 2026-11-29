@@ -10,5 +10,6 @@ return [
         'books' => 'Handelsbücher und Buchungsstapel',
         'no_obligation' => 'Keine Aufbewahrungspflicht',
         'delivery_replay' => 'Gespeicherte Provider-Zustellungen, nur zum erneuten Ausführen fehlgeschlagener Effekte',
+        'delivery_dedup' => 'Einträge zu Zustellungen und Effekten, solange ein Provider ein Ereignis erneut senden kann',
     ],
 ];

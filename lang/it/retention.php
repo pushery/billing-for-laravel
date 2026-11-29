@@ -10,5 +10,6 @@ return [
         'books' => 'Libri e registrazioni contabili',
         'no_obligation' => 'Nessun obbligo di conservazione',
         'delivery_replay' => 'Consegne del provider conservate solo per rieseguire un effetto fallito',
+        'delivery_dedup' => 'Registrazioni di consegne ed effetti, finché un provider può reinviare un evento',
     ],
 ];

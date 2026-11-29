@@ -10,5 +10,6 @@ return [
         'books' => 'Books and posting batches',
         'no_obligation' => 'No obligation to keep',
         'delivery_replay' => 'Stored provider deliveries, kept only so a failed effect can be re-driven',
+        'delivery_dedup' => 'Delivery and effect records, kept while a provider may resend an event',
     ],
 ];

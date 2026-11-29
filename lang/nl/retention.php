@@ -10,5 +10,6 @@ return [
         'books' => 'Boeken en boekingsbatches',
         'no_obligation' => 'Geen bewaarplicht',
         'delivery_replay' => 'Opgeslagen leveringen van de provider, alleen om een mislukt effect opnieuw uit te voeren',
+        'delivery_dedup' => 'Records van leveringen en effecten, zolang een provider een event opnieuw kan sturen',
     ],
 ];

@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Webhooks;
 
+use DateTimeInterface;
 use Illuminate\Bus\Queueable;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Queue\ShouldBeEncrypted;
 use Illuminate\Contracts\Queue\ShouldQueueAfterCommit;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Config;
 use Pushery\Billing\Contracts\DedupesOnReference;
 use Pushery\Billing\Contracts\WebhookEffectMiddleware;
@@ -51,8 +53,17 @@ final class HandleWebhookEffect implements ShouldBeEncrypted, ShouldQueueAfterCo
     use InteractsWithQueue;
     use Queueable;
 
-    /** How often a failing effect is retried before the job is marked failed. Configurable per app. */
+    /**
+     * How often a failing effect is retried before the job is marked failed. Configurable per app. With a window
+     * it is 0, and `maxExceptions` counts instead.
+     */
     public int $tries;
+
+    /**
+     * How many exceptions the effect may throw before the job is marked failed, where the application gives its
+     * effects a window instead of a count of attempts. Null otherwise, and `tries` counts.
+     */
+    public ?int $maxExceptions;
 
     /**
      * The account the delivery came from, or '' for the platform.
@@ -74,9 +85,28 @@ final class HandleWebhookEffect implements ShouldBeEncrypted, ShouldQueueAfterCo
     ) {
         $config = Config::array('billing.webhooks', []);
 
-        $this->tries = is_int($config['tries'] ?? null) ? $config['tries'] : 5;
+        $tries = is_int($config['tries'] ?? null) ? $config['tries'] : 5;
+        $window = $this->windowMinutes();
+
+        // With a window a return to the queue is no attempt: the queue hands the job out until the window ends,
+        // and the exceptions the effect throws are what counts. A middleware that holds an account to its share
+        // can then send an effect back for as long as a burst lasts.
+        $this->tries = $window === null ? $tries : 0;
+        $this->maxExceptions = $window === null ? null : $tries;
         $this->onConnection(is_string($config['connection'] ?? null) ? $config['connection'] : null);
         $this->onQueue(is_string($config['queue'] ?? null) ? $config['queue'] : null);
+    }
+
+    /**
+     * Until when the queue hands the job out again, where the application gives its effects a window.
+     *
+     * The queue reads it once, when it takes the job, so the window counts from then and not from each attempt.
+     */
+    public function retryUntil(): ?DateTimeInterface
+    {
+        $window = $this->windowMinutes();
+
+        return $window === null ? null : Carbon::now()->addMinutes($window);
     }
 
     /** The same job, for a delivery that came from this account ('' for the platform). */
@@ -98,6 +128,19 @@ final class HandleWebhookEffect implements ShouldBeEncrypted, ShouldQueueAfterCo
     public function middleware(): array
     {
         return Container::getInstance()->make(WebhookEffectMiddleware::class)->for($this);
+    }
+
+    /**
+     * The window `billing.webhooks.retry_until_minutes` sets, in minutes, or null where the application sets none.
+     *
+     * Read from the configuration rather than held on the job, so a job queued before the window existed reads it
+     * as every other job does.
+     */
+    private function windowMinutes(): ?int
+    {
+        $window = Config::array('billing.webhooks', [])['retry_until_minutes'] ?? null;
+
+        return is_int($window) && $window >= 1 ? $window : null;
     }
 
     public function handle(WebhookEffectLedger $runs): void

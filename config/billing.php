@@ -296,6 +296,10 @@ return [
         'connection' => env('BILLING_WEBHOOK_QUEUE_CONNECTION'),
         'queue' => env('BILLING_WEBHOOK_QUEUE'),
         'tries' => is_numeric($webhookTries = env('BILLING_WEBHOOK_TRIES')) && (int) $webhookTries >= 1 ? (int) $webhookTries : 5,
+        // A window instead of a count of attempts, in minutes. Set it where a WebhookEffectMiddleware sends effects
+        // back to the queue, as a RateLimited one does: a return then counts as no attempt, the queue hands the job
+        // out until the window ends, and `tries` counts the exceptions the effect throws. Null keeps the count.
+        'retry_until_minutes' => is_numeric($webhookWindow = env('BILLING_WEBHOOK_RETRY_UNTIL_MINUTES')) && (int) $webhookWindow >= 1 ? (int) $webhookWindow : null,
     ],
 
     /*
@@ -885,6 +889,12 @@ return [
         // Long past the provider's own redelivery window (Stripe gives up after ~3 days), which is the
         // only reason the payload is kept at all.
         'webhook_payload_days' => is_numeric($webhookPayloadDays = env('BILLING_RETENTION_WEBHOOK_PAYLOAD_DAYS')) && (int) $webhookPayloadDays >= 1 ? (int) $webhookPayloadDays : 90,
+
+        // How long a delivery row is kept, and the handled effect runs that go after it. The row is the dedup that
+        // keeps an event a provider sends again from being processed twice, and Stripe's CLI resends an event for up
+        // to 30 days after it was created, so a value under 31 counts as 31. A row never goes before its payload, so
+        // the later of the two windows decides.
+        'webhook_event_days' => is_numeric($webhookEventDays = env('BILLING_RETENTION_WEBHOOK_EVENT_DAYS')) && (int) $webhookEventDays >= 1 ? (int) $webhookEventDays : 90,
 
         // The invoice window: an erased owner's retained invoices are kept eight years (2920 days) — §14b
         // Abs. 1 UStG n. F. The clock is counted from the END of the year the invoice was issued (§147 Abs. 4
