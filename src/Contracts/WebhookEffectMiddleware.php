@@ -16,6 +16,10 @@ use Pushery\Billing\Webhooks\HandleWebhookEffect;
  * The job carries what such a limiter keys on, `provider` and `accountReference`, the account the
  * delivery came from, with `''` for the platform's own endpoint.
  *
+ * A `RateLimited` middleware sends a job back for as long as an account's burst lasts, and the queue counts
+ * every return as an attempt. Set `billing.webhooks.retry_until_minutes` beside it: the job then runs until
+ * that window ends, and `billing.webhooks.tries` counts only the exceptions the effect throws.
+ *
  * It is asked on the worker, each time the job is about to run, so an answer can depend on the job. The
  * shipped default names none.
  */

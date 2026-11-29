@@ -64,6 +64,13 @@ final readonly class RetentionRule
          * @var array<literal-string, literal-string>
          */
         public array $referencedBy = [],
+        /**
+         * For a scrub, after how many days the row itself goes, counted on the same clock. The row never goes
+         * before its columns are emptied, so the later of the two windows decides. Null keeps the row.
+         */
+        public ?int $rowDays = null,
+        /** For a scrub with a row window, a translation key naming the authority for that window. */
+        public ?string $rowBasisKey = null,
     ) {}
 
     /** Whether this rule describes a duty to discard rather than a period to wait out. */

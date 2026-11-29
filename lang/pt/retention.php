@@ -10,5 +10,6 @@ return [
         'books' => 'Livros e lançamentos contabilísticos',
         'no_obligation' => 'Sem obrigação de conservação',
         'delivery_replay' => 'Entregas do fornecedor guardadas apenas para repetir um efeito falhado',
+        'delivery_dedup' => 'Registos de entregas e efeitos, enquanto um fornecedor puder reenviar um evento',
     ],
 ];

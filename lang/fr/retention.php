@@ -10,5 +10,6 @@ return [
         'books' => 'Livres et journaux comptables',
         'no_obligation' => 'Aucune obligation de conservation',
         'delivery_replay' => 'Livraisons du prestataire conservées uniquement pour rejouer un effet en échec',
+        'delivery_dedup' => 'Traces des livraisons et des effets, tant qu’un prestataire peut renvoyer un événement',
     ],
 ];

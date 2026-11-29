@@ -4,6 +4,20 @@ All notable changes to `pushery/billing-for-laravel` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.71.0] - 2026-11-29
+
+### ⚠️ Breaking
+
+- **`billing:prune` removes a handled webhook delivery after 90 days, row and all.** It removed only the payload and kept the row for good, so `billing_webhook_events` grew by every delivery a provider ever sent, and `billing_webhook_effect_runs` by every effect of each. A row now goes once it has had `billing.retention.webhook_event_days` (`BILLING_RETENTION_WEBHOOK_EVENT_DAYS`, 90 by default), its payload is gone, every effect of it has run and the host holds nothing in it. The handled effect runs of a delivery go after it, and a handled run that names no delivery goes after the same window. A pending or failed run stays, and so does its delivery. A value under 31 counts as 31, because Stripe's CLI resends an event for up to 30 days after it was created, and the row is what keeps it from being processed twice. `--dry-run` counts the rows and runs and lists the window beside the payload's. A host that keeps the rows longer sets `BILLING_RETENTION_WEBHOOK_EVENT_DAYS` before the deploy, as the upgrade guide shows.
+
+### ✨ Added
+
+- **A retention rule can state a window for the row of a scrub.** `RetentionRule` takes `rowDays` and `rowBasisKey`, the derived rule for `billing_webhook_events` carries both, and `billing_webhook_effect_runs` has a rule of its own. Both arguments are optional, so a rule built before keeps its meaning: a scrub without `rowDays` keeps the row.
+
+- **Webhook effects can run on a window instead of a count of attempts.** A `WebhookEffectMiddleware` that holds an account to its share sends the effects over the share back to the queue, and the queue counted every return as an attempt, so a burst longer than `billing.webhooks.tries` returns failed an effect that never threw. `billing.webhooks.retry_until_minutes` (`BILLING_WEBHOOK_RETRY_UNTIL_MINUTES`) sets a window: the queue then hands the job out until the window ends, and `billing.webhooks.tries` counts only the exceptions the effect throws. Without it nothing changes.
+
+- **`AccountPaymentChanged` names until when a reserved payment can be captured.** `captureBefore` is a `CarbonImmutable` in UTC with the status `Authorized`: Mollie names the moment it releases a reservation on the payment, Stripe on the card of the charge. It is `null` for any other status and where the provider names no deadline, so a shop that captures later knows how long the reservation holds.
+
 ## [0.70.0] - 2026-11-28
 
 ### ✨ Added
@@ -8785,7 +8799,8 @@ named — the range contained their changes without being exclusive to them, and
 - One subscription-state row per owner is enforced, and same-second out-of-order
   webhooks can no longer restore access to a canceled subscription.
 
-[Unreleased]: https://github.com/pushery/billing-for-laravel/compare/v0.70.0...HEAD
+[Unreleased]: https://github.com/pushery/billing-for-laravel/compare/v0.71.0...HEAD
+[0.71.0]: https://github.com/pushery/billing-for-laravel/compare/v0.70.0...v0.71.0
 [0.70.0]: https://github.com/pushery/billing-for-laravel/compare/v0.69.0...v0.70.0
 [0.69.0]: https://github.com/pushery/billing-for-laravel/compare/v0.68.0...v0.69.0
 [0.68.0]: https://github.com/pushery/billing-for-laravel/compare/v0.67.0...v0.68.0

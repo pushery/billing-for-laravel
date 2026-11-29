@@ -162,6 +162,10 @@ final class MollieAccountWebhookEventMapper implements DerivesDeliveryKey, Names
             paymentMethod: MollieValue::of($payment->method),
             paymentInstructions: MolliePaymentInstructions::of($payment),
             cardCountry: $this->cardCountryOf($payment),
+            // Mollie names the moment it releases a reservation that was not captured. Past the reservation the
+            // resource can still name it, and then it says nothing about the payment any more. Read with ?? because
+            // the property is declared on the resource of version 4, which a version 3 install may lack.
+            captureBefore: $payment->isAuthorized() ? MollieValue::moment($payment->captureBefore ?? null) : null,
         );
     }
 

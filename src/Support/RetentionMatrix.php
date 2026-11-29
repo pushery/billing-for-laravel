@@ -25,6 +25,15 @@ use Pushery\Billing\ValueObjects\RetentionRule;
  */
 final class RetentionMatrix
 {
+    /**
+     * The shortest window a delivery row and its handled effect runs are kept, in days.
+     *
+     * The row is the dedup that keeps an event a provider sends again from being processed twice, and the
+     * longest fixed window in which a provider sends one again is the 30 days in which Stripe's CLI resends an
+     * event. A shorter configured window counts as this one.
+     */
+    public const int WEBHOOK_EVENT_FLOOR_DAYS = 31;
+
     /** Which column holds a document's issue date, per table. A table not listed is dated by its creation. */
     private const array ISSUE_COLUMN = [
         'billing_invoices' => 'issued_at',
@@ -173,6 +182,21 @@ final class RetentionMatrix
             executor: RetentionExecutor::DedicatedPruner,
         );
 
+        // The effect runs of the deliveries are the same dedup one level down: a run marked handled is what keeps a
+        // replay, or the same event sent again, from running its effect twice. So a handled run goes only once its
+        // delivery has gone, or when it names none, after the window of the delivery rows. A pending or failed run
+        // stays, because its work is still owed.
+        $rules['billing_webhook_effect_runs'] = new RetentionRule(
+            object: 'billing_webhook_effect_runs',
+            action: RetentionAction::Delete,
+            clock: RetentionClock::CreatedAt,
+            days: $this->webhookEventDays(),
+            basisKey: 'billing::retention.basis.delivery_dedup',
+            // Not the time pruner, which takes every row past the window: only a handled run goes, and only
+            // without its delivery.
+            executor: RetentionExecutor::DedicatedPruner,
+        );
+
         // A consumer's own rules last, so one may override a derived rule for the same object rather than
         // sitting beside it as a second answer to "how long".
         foreach ($this->custom as $rule) {
@@ -281,13 +305,21 @@ final class RetentionMatrix
                 days: $this->days('webhook_payload_days', 90),
                 basisKey: 'billing::retention.basis.delivery_replay',
                 columns: $columns,
-                // Its own step in `billing:prune`: a scrub blanks named columns rather than removing rows,
-                // so it cannot share the deletion loop.
+                // Its own step in `billing:prune`: a scrub blanks named columns, and the row goes after a window
+                // of its own, so it cannot share the deletion loop.
                 executor: RetentionExecutor::DedicatedPruner,
+                rowDays: $this->webhookEventDays(),
+                rowBasisKey: 'billing::retention.basis.delivery_dedup',
             );
         }
 
         return $rules;
+    }
+
+    /** The window of a delivery row and of its handled effect runs, never under the floor. */
+    private function webhookEventDays(): int
+    {
+        return max(self::WEBHOOK_EVENT_FLOOR_DAYS, $this->days('webhook_event_days', 90));
     }
 
     private function days(string $key, int $default): int

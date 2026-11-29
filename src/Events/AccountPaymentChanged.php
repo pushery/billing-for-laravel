@@ -45,6 +45,10 @@ final readonly class AccountPaymentChanged implements BillingDomainEvent
      * @param  ?string  $cardCountry  the country that issued the card the payment ran with, as two capitals of
      *                                ISO 3166-1 such as `NL`, where the provider names it: Stripe on the charge, Mollie
      *                                in the payment's details. Null for a payment without a card
+     * @param  ?CarbonImmutable  $captureBefore  until when a reserved payment can be captured, in UTC, with
+     *                                           `Authorized`: Mollie names it on the payment, Stripe on the card of
+     *                                           the charge. Null for any other status and where the provider names
+     *                                           no deadline
      */
     public function __construct(
         public string $provider,
@@ -63,5 +67,6 @@ final readonly class AccountPaymentChanged implements BillingDomainEvent
         public ?string $paymentMethod = null,
         public ?PaymentInstructions $paymentInstructions = null,
         public ?string $cardCountry = null,
+        public ?CarbonImmutable $captureBefore = null,
     ) {}
 }

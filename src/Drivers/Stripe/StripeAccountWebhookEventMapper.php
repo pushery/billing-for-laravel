@@ -210,6 +210,7 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
             method: StripeBankTransfer::methodOf($intent),
             instructions: StripeBankTransfer::instructions($intent),
             cardCountry: $this->cardCountryOf($intent),
+            captureBefore: $status === AccountPaymentStatus::Authorized ? $this->captureBeforeOf($intent) : null,
         );
     }
 
@@ -375,6 +376,23 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
     }
 
     /**
+     * Until when Stripe holds the reservation of the card the intent's latest charge ran with, as
+     * `payment_method_details.card.capture_before` states it in Unix seconds, or null for a charge with another
+     * method, one that is not expanded and one that names no deadline.
+     *
+     * @param  array<array-key, mixed>  $intent
+     */
+    private function captureBeforeOf(array $intent): ?CarbonImmutable
+    {
+        $charge = $intent['latest_charge'] ?? null;
+        $details = is_array($charge) ? ($charge['payment_method_details'] ?? null) : null;
+        $card = is_array($details) && ($details['type'] ?? null) === 'card' ? ($details['card'] ?? null) : null;
+        $until = is_array($card) ? ($card['capture_before'] ?? null) : null;
+
+        return is_int($until) ? CarbonImmutable::createFromTimestampUTC($until) : null;
+    }
+
+    /**
      * The country that issued the card the intent's latest charge ran with, as Stripe names it under
      * `payment_method_details.card`, or null for a charge with another method, one that is not expanded and one that
      * names no country of two letters.
@@ -513,7 +531,7 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
      * @param  list<PaymentChargeback>  $chargebacks
      * @param  mixed  $metadata  the payment's metadata, untyped in the SDK's StripeObject
      */
-    private function change(string $paymentReference, AccountPaymentStatus $status, Money $amount, Money $refunded, Money $chargedBack, mixed $metadata, ?string $refund = null, bool $testmode = false, array $chargebacks = [], ?string $method = null, ?PaymentInstructions $instructions = null, ?string $cardCountry = null): AccountPaymentChanged
+    private function change(string $paymentReference, AccountPaymentStatus $status, Money $amount, Money $refunded, Money $chargedBack, mixed $metadata, ?string $refund = null, bool $testmode = false, array $chargebacks = [], ?string $method = null, ?PaymentInstructions $instructions = null, ?string $cardCountry = null, ?CarbonImmutable $captureBefore = null): AccountPaymentChanged
     {
         $values = is_array($metadata) ? $metadata : [];
         $kept = [];
@@ -543,6 +561,7 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
             $method,
             $instructions,
             $cardCountry,
+            $captureBefore,
         );
     }
 
