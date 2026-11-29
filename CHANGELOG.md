@@ -4,6 +4,22 @@ All notable changes to `pushery/billing-for-laravel` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.72.0] - 2026-11-29
+
+### ⚠️ Breaking
+
+- **An effect that follows a probe of a live account implements `ReceivesTestPaymentsOfALiveAccount`.** Without the interface the effect no longer receives the report of a payment the account made in test mode. A listener registered with `Event::listen` still hears every report, and the upgrade guide names the one check a listener that acts on a payment adds.
+
+### ✨ Added
+
+- **`AccountPaymentChanged` names the account's own mode beside the payment's.** `accountTestmode` is the mode the application named on the account's `PaymentAccount`, and `isTestPaymentOfALiveAccount()` is true where the payment ran in test mode and the account does not, so a listener outside the effects asks without a lookup of its own.
+
+### 🔒 Security
+
+- **A test payment of a live account reaches only the effects that ask for it.** A live Mollie account reached through its OAuth access can also make payments in test mode, and the package read them back and handed their `AccountPaymentChanged` to every effect registered for the event. An effect that matches a report to an order by its metadata or its `billingReference` took such a payment as paid while no money moved. The effect registry now hands the report only to an effect that implements `Pushery\Billing\Webhooks\ReceivesTestPaymentsOfALiveAccount`, such as the one that follows a probe before a shop goes live, and `billing:webhooks:replay` and its count read the same list. At Stripe a live account's endpoint gets no event of a test-mode request, and one that arrives there anyway is handled the same way.
+
+- **The answer of the EU's TEDB is read without the network.** `TedbRateSource` loaded it without `LIBXML_NONET`, the one reader of XML from outside that did. Without `LIBXML_NOENT` and `LIBXML_DTDLOAD` libxml2 loads no external entity and no external DTD, so nothing was fetched, and the flag keeps it that way should either of them ever be set.
+
 ## [0.71.0] - 2026-11-29
 
 ### ⚠️ Breaking
@@ -8799,7 +8815,8 @@ named — the range contained their changes without being exclusive to them, and
 - One subscription-state row per owner is enforced, and same-second out-of-order
   webhooks can no longer restore access to a canceled subscription.
 
-[Unreleased]: https://github.com/pushery/billing-for-laravel/compare/v0.71.0...HEAD
+[Unreleased]: https://github.com/pushery/billing-for-laravel/compare/v0.72.0...HEAD
+[0.72.0]: https://github.com/pushery/billing-for-laravel/compare/v0.71.0...v0.72.0
 [0.71.0]: https://github.com/pushery/billing-for-laravel/compare/v0.70.0...v0.71.0
 [0.70.0]: https://github.com/pushery/billing-for-laravel/compare/v0.69.0...v0.70.0
 [0.69.0]: https://github.com/pushery/billing-for-laravel/compare/v0.68.0...v0.69.0

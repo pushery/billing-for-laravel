@@ -182,7 +182,7 @@ final class MollieServiceProvider extends ServiceProvider
         // and nothing the install's own effects would read as theirs.
         $manager->extendAccountWebhooks('mollie', static fn (PaymentAccount $account): AccountWebhooks => new AccountWebhooks(
             new MollieWebhookVerifier($account->webhookSecret === null ? [] : [$account->webhookSecret]),
-            new MollieAccountWebhookEventMapper(new MollieClientFactory()->forAccount($account), $account->key),
+            new MollieAccountWebhookEventMapper(new MollieClientFactory()->forAccount($account), $account->key, $account->testmode),
         ));
 
         // A shop page that mounts the card fields or redirects to the checkout for an account adds these sources to

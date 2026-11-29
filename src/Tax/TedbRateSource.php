@@ -126,7 +126,8 @@ final readonly class TedbRateSource
     {
         $document = new DOMDocument;
 
-        if (! @$document->loadXML($body)) {
+        // The answer comes from outside, so libxml reaches no network while it reads it, whatever else it is told.
+        if (! @$document->loadXML($body, LIBXML_NONET)) {
             return [];
         }
 

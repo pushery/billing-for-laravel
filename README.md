@@ -68,7 +68,7 @@ The full documentation lives at **[docs.pushery.com/billing-for-laravel](https:/
 
 ## Security
 
-The card is captured on the provider's own hosted page, so no card data ever touches your app (PCI SAQ-A), and the webhook backbone refuses to boot in production without a signing secret. Please review the [security policy](SECURITY.md) and report vulnerabilities privately rather than opening a public issue.
+The card is captured on the provider's own hosted page, so no card data ever touches your app (PCI SAQ-A), and the webhook backbone refuses to boot in production without a signing secret. A payment a live account makes in test mode, such as a probe through its OAuth access, moves no money: its `AccountPaymentChanged` reaches only an effect that implements `ReceivesTestPaymentsOfALiveAccount`, and `isTestPaymentOfALiveAccount()` tells your own listeners. Please review the [security policy](SECURITY.md) and report vulnerabilities privately rather than opening a public issue.
 
 ## Built by PUSHERY
 

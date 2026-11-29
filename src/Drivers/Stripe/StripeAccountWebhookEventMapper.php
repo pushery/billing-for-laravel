@@ -67,9 +67,15 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
     /** The event about a Checkout Session that ran out before the customer paid. */
     private const string SESSION_EXPIRED = 'checkout.session.expired';
 
+    /**
+     * @param  ?bool  $accountTestmode  whether the account runs in Stripe's test mode, as the application named it on its
+     *                                  `PaymentAccount`; every change carries it, so a test-mode event on a live
+     *                                  account's endpoint reaches only the effects that ask for one
+     */
     public function __construct(
         private StripeClient $stripe,
         private string $account,
+        private ?bool $accountTestmode = null,
     ) {}
 
     /**
@@ -562,6 +568,7 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
             $instructions,
             $cardCountry,
             $captureBefore,
+            $this->accountTestmode,
         );
     }
 

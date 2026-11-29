@@ -6,6 +6,7 @@ namespace Pushery\Billing\Webhooks;
 
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Event;
+use Pushery\Billing\Events\AccountPaymentChanged;
 use Pushery\Billing\Events\BillingDomainEvent;
 use Pushery\Billing\Events\HasDeprecatedAlias;
 use Pushery\Billing\Models\BillingWebhookEvent;
@@ -42,13 +43,35 @@ final class WebhookEffectRegistry
         $this->effects[$eventClass][] = $effectClass;
     }
 
-    /** @return list<class-string> the effects registered for this event, in registration order. */
+    /**
+     * The effects registered for this event that it reaches, in registration order.
+     *
+     * A payment a live account made in test mode moved no money, so its report reaches only an effect that implements
+     * ReceivesTestPaymentsOfALiveAccount. The dispatch, a replay and its count all read this list, so none of them
+     * hands such a report to another effect.
+     *
+     * @return list<class-string>
+     */
     public function for(BillingDomainEvent $event): array
     {
-        return $this->effects[$event::class] ?? [];
+        $effects = $this->effects[$event::class] ?? [];
+
+        if ($event instanceof AccountPaymentChanged && $event->isTestPaymentOfALiveAccount()) {
+            return array_values(array_filter(
+                $effects,
+                static fn (string $effect): bool => is_a($effect, ReceivesTestPaymentsOfALiveAccount::class, true),
+            ));
+        }
+
+        return $effects;
     }
 
-    /** Queue every registered effect for the event, each isolated in its own job, then fire it for the host. */
+    /**
+     * Queue every effect the event reaches, each isolated in its own job, then fire it for the host.
+     *
+     * The host's own listeners hear every event, a test payment of a live account included, so a listener that acts on
+     * a payment asks AccountPaymentChanged::isTestPaymentOfALiveAccount() first.
+     */
     public function dispatch(BillingDomainEvent $event, BillingWebhookEvent $delivery): void
     {
         $deliveryId = $delivery->getKey();

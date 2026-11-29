@@ -334,7 +334,7 @@ final class StripeServiceProvider extends ServiceProvider
             'stripe',
             fn (PaymentAccount $account): AccountWebhooks => new AccountWebhooks(
                 new StripeWebhookVerifier($this->app->make(Repository::class), secret: $account->webhookSecret ?? ''),
-                new StripeAccountWebhookEventMapper(StripeAccountClient::for($account, $this->apiVersion($this->app)), $account->key),
+                new StripeAccountWebhookEventMapper(StripeAccountClient::for($account, $this->apiVersion($this->app)), $account->key, $account->testmode),
             ),
         );
 
