@@ -9,6 +9,7 @@ use Pushery\Billing\Enums\AccountPaymentStatus;
 use Pushery\Billing\ValueObjects\Money;
 use Pushery\Billing\ValueObjects\PaymentChargeback;
 use Pushery\Billing\ValueObjects\PaymentInstructions;
+use Pushery\Billing\Webhooks\ReceivesTestPaymentsOfALiveAccount;
 
 /**
  * A one-off payment into a payment account changed, as its provider reported it on the account's webhook address.
@@ -32,7 +33,8 @@ final readonly class AccountPaymentChanged implements BillingDomainEvent
      * @param  ?string  $refundReference  the provider's id of the refund that failed, with RefundFailed
      * @param  bool  $testmode  whether the payment ran in the provider's test mode, as the provider reports it: every
      *                          payment of a test account, and on a live account a payment made in test mode through
-     *                          its OAuth access, such as a probe before the shop goes live
+     *                          its OAuth access, such as a probe before the shop goes live, which
+     *                          isTestPaymentOfALiveAccount() names
      * @param  list<PaymentChargeback>  $chargebacks  every chargeback of the payment with its time, reason and outcome,
      *                                                a reversed one included; `amountChargedBack` keeps counting only
      *                                                what the bank still holds
@@ -49,6 +51,9 @@ final readonly class AccountPaymentChanged implements BillingDomainEvent
      *                                           `Authorized`: Mollie names it on the payment, Stripe on the card of
      *                                           the charge. Null for any other status and where the provider names
      *                                           no deadline
+     * @param  ?bool  $accountTestmode  whether the account itself runs in the provider's test mode, as the
+     *                                  application named it on its `PaymentAccount`. Null where whoever raised the
+     *                                  event did not name it, and then the payment's own mode stands for it
      */
     public function __construct(
         public string $provider,
@@ -68,5 +73,18 @@ final readonly class AccountPaymentChanged implements BillingDomainEvent
         public ?PaymentInstructions $paymentInstructions = null,
         public ?string $cardCountry = null,
         public ?CarbonImmutable $captureBefore = null,
+        public ?bool $accountTestmode = null,
     ) {}
+
+    /**
+     * Whether a live account made this payment in test mode, such as a probe through its OAuth access.
+     *
+     * No money moved, so the report never settles what a live charge owes. An effect receives it only where it
+     * implements {@see ReceivesTestPaymentsOfALiveAccount}, and a listener of its own asks this before it follows the
+     * report.
+     */
+    public function isTestPaymentOfALiveAccount(): bool
+    {
+        return $this->testmode && $this->accountTestmode === false;
+    }
 }

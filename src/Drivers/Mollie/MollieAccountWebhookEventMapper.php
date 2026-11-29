@@ -42,9 +42,15 @@ final class MollieAccountWebhookEventMapper implements DerivesDeliveryKey, Names
     /** @var array<string, list<string>> payment id => the ids of its refunds that paid nothing out */
     private array $refundsThatPaidNothing = [];
 
+    /**
+     * @param  ?bool  $accountTestmode  whether the account runs in Mollie's test mode, as the application named it on its
+     *                                  `PaymentAccount`; every change carries it, so a test payment of a live account
+     *                                  reaches only the effects that ask for one
+     */
     public function __construct(
         private readonly MollieApiClient $client,
         private readonly string $account,
+        private readonly ?bool $accountTestmode = null,
     ) {}
 
     /**
@@ -166,6 +172,7 @@ final class MollieAccountWebhookEventMapper implements DerivesDeliveryKey, Names
             // resource can still name it, and then it says nothing about the payment any more. Read with ?? because
             // the property is declared on the resource of version 4, which a version 3 install may lack.
             captureBefore: $payment->isAuthorized() ? MollieValue::moment($payment->captureBefore ?? null) : null,
+            accountTestmode: $this->accountTestmode,
         );
     }
 
