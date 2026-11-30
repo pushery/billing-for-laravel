@@ -10,6 +10,7 @@ use Mollie\Api\Http\Requests\CreatePaymentCaptureRequest;
 use Mollie\Api\Http\Requests\ReleasePaymentAuthorizationRequest;
 use Mollie\Api\Resources\Capture;
 use Pushery\Billing\ValueObjects\CaptureResult;
+use Pushery\Billing\ValueObjects\ChargeOptions;
 use Pushery\Billing\ValueObjects\Money;
 use Pushery\Billing\ValueObjects\PaymentAccount;
 use Pushery\Billing\ValueObjects\PaymentCancellation;
@@ -30,16 +31,25 @@ final readonly class MollieCaptures
     ) {}
 
     /**
+     * The idempotency key goes on the request, so Mollie answers a repeated capture with the first one for as long as
+     * it remembers the key, an hour, and into the capture's metadata, where the rails of the account read it back
+     * after that.
+     *
      * @param  ?Money  $amount  the part to capture, or null for the whole authorized amount
      * @param  string  $description  the text Mollie keeps with the capture
+     * @param  ?string  $idempotencyKey  your own reference for this capture, a parcel's for instance
      */
-    public function capture(PaymentAccount $account, string $paymentReference, ?Money $amount = null, string $description = 'Capture'): CaptureResult
+    public function capture(PaymentAccount $account, string $paymentReference, ?Money $amount = null, string $description = 'Capture', ?string $idempotencyKey = null): CaptureResult
     {
+        $client = $this->clients->forAccount($account);
+        $client->setIdempotencyKey($idempotencyKey);
+
         try {
-            $capture = $this->clients->forAccount($account)->send(new CreatePaymentCaptureRequest(
+            $capture = $client->send(new CreatePaymentCaptureRequest(
                 $paymentReference,
                 $description,
                 $amount instanceof Money ? MollieAmount::toMollie($amount) : null,
+                $idempotencyKey === null ? null : [ChargeOptions::RESERVED_METADATA_KEY => $idempotencyKey],
             ));
         } catch (RequestException $refusal) {
             $status = $refusal->getStatusCode();
@@ -55,6 +65,9 @@ final readonly class MollieCaptures
                 failureCode: (string) $status,
                 failureMessage: $refusal instanceof ApiException ? $refusal->getPlainMessage() : $refusal->getMessage(),
             );
+        } finally {
+            // Whichever way the call ends, so a key never goes out with the next request of the same client.
+            $client->resetIdempotencyKey();
         }
 
         $capture = MollieValue::narrow($capture, Capture::class);
