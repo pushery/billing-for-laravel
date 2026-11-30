@@ -4,6 +4,18 @@ All notable changes to `pushery/billing-for-laravel` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.73.0] - 2026-11-30
+
+### ✨ Added
+
+- **The Mollie and Stripe rails capture and release a payment the provider only authorized.** Both implement the new `CapturesPayments` contract, the rails of a payment account included, so the code that ships an order calls `capture()` or `release()` on `forAccount($account)->rails()` and no longer picks `MollieCaptures` or `StripeCaptures` by the account's provider. A capture or a release the provider refuses comes back with the provider's words, an error that says nothing about the payment is thrown, and on Stripe the payment of a Checkout Session is read first. Like `ReadsRefunds`, it is a contract of its own beside `PaymentRails`, so `instanceof` tells which rails implement it.
+
+- **A capture takes an idempotency key, and the captures of a payment can be read back.** `capture()` on the rails of a payment account, on `MollieCaptures` and on `StripeCaptures` takes an `idempotencyKey`, which makes the provider answer a repeated capture with the first one rather than move the money twice. Mollie remembers the key for an hour and Stripe for a day, so the Mollie and Stripe rails implement the new `ReadsCaptures`: `capturesOf()` lists each capture of a payment as a `CaptureState` with its reference, the key it was made under, its status, its amount and the moment the provider names for it. A caller about to capture again after a lost answer finds its key there. Stripe captures a payment once and refuses a second capture, so its list holds one capture at most, without a key.
+
+### 🐛 Fixed
+
+- **A delivery of a Mollie business account, a draft transfer of one or a report no longer logs a warning.** Version 4.2.0 of the Mollie SDK lists `business-account.created`, the three `business-account-draft-transfer.*` events, `report.completed` and `report.failed`, and the package read each of them as a type nobody had decided about and warned on every delivery. They are declined now like the transfers of a business account: verified, kept in the delivery ledger, and quiet. The decision for every family is in the troubleshooting guide.
+
 ## [0.72.0] - 2026-11-29
 
 ### ⚠️ Breaking
@@ -8815,7 +8827,8 @@ named — the range contained their changes without being exclusive to them, and
 - One subscription-state row per owner is enforced, and same-second out-of-order
   webhooks can no longer restore access to a canceled subscription.
 
-[Unreleased]: https://github.com/pushery/billing-for-laravel/compare/v0.72.0...HEAD
+[Unreleased]: https://github.com/pushery/billing-for-laravel/compare/v0.73.0...HEAD
+[0.73.0]: https://github.com/pushery/billing-for-laravel/compare/v0.72.0...v0.73.0
 [0.72.0]: https://github.com/pushery/billing-for-laravel/compare/v0.71.0...v0.72.0
 [0.71.0]: https://github.com/pushery/billing-for-laravel/compare/v0.70.0...v0.71.0
 [0.70.0]: https://github.com/pushery/billing-for-laravel/compare/v0.69.0...v0.70.0

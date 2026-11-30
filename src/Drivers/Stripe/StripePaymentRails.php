@@ -7,15 +7,20 @@ namespace Pushery\Billing\Drivers\Stripe;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Config\Repository;
 use Pushery\Billing\Contracts\CancelsPayments;
+use Pushery\Billing\Contracts\CapturesPayments;
 use Pushery\Billing\Contracts\PaymentRails;
+use Pushery\Billing\Contracts\ReadsCaptures;
 use Pushery\Billing\Contracts\ReadsRefunds;
 use Pushery\Billing\Contracts\RefundsPlatformFee;
 use Pushery\Billing\Contracts\SupplyRegimeResolver;
+use Pushery\Billing\Enums\CaptureStatus;
 use Pushery\Billing\Enums\ChargeType;
 use Pushery\Billing\Enums\FeeRefundPolicy;
 use Pushery\Billing\Enums\RefundStatus;
 use Pushery\Billing\Exceptions\FeeRefundPolicyNotPermitted;
 use Pushery\Billing\Exceptions\MarketplaceUnsupported;
+use Pushery\Billing\ValueObjects\CaptureResult;
+use Pushery\Billing\ValueObjects\CaptureState;
 use Pushery\Billing\ValueObjects\ChargeNarrative;
 use Pushery\Billing\ValueObjects\ChargeOptions;
 use Pushery\Billing\ValueObjects\ChargeResult;
@@ -29,6 +34,7 @@ use Pushery\Billing\ValueObjects\TokenizedMethod;
 use RuntimeException;
 use Stripe\ApplicationFee;
 use Stripe\Charge;
+use Stripe\Exception\ApiErrorException;
 use Stripe\Exception\CardException;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Exception\RateLimitException;
@@ -50,7 +56,7 @@ use Stripe\TransferReversal;
  * authenticate (3-D Secure) or be a bank debit still processing (SEPA). Those are carried out as
  * requires-action / pending on the ChargeResult, never collapsed onto "declined".
  */
-final readonly class StripePaymentRails implements CancelsPayments, PaymentRails, ReadsRefunds, RefundsPlatformFee
+final readonly class StripePaymentRails implements CancelsPayments, CapturesPayments, PaymentRails, ReadsCaptures, ReadsRefunds, RefundsPlatformFee
 {
     /**
      * A PaymentIntent's `description` carries 1000 characters — four times Mollie's field.
@@ -327,6 +333,102 @@ final readonly class StripePaymentRails implements CancelsPayments, PaymentRails
     }
 
     /**
+     * Capture a payment Stripe only authorized, in full or in part, on the account the rails charge for.
+     *
+     * The reference is the one the charge returned: a Checkout Session, whose payment intent is read first, or the
+     * payment intent itself. Stripe captures a payment once, so a capture of a part releases the rest, and a capture
+     * repeated after the idempotency key ran out is refused rather than made twice. What Stripe refuses comes back
+     * with Stripe's code and words, and an error that says nothing about the payment travels.
+     */
+    public function capture(string $paymentReference, ?Money $amount = null, ?string $idempotencyKey = null): CaptureResult
+    {
+        try {
+            $intentReference = $this->intentHeldBy($paymentReference);
+
+            if ($intentReference === null) {
+                return new CaptureResult(
+                    successful: false,
+                    reference: '',
+                    amount: $amount,
+                    failureCode: 'no_payment_intent',
+                    failureMessage: "The Checkout Session `{$paymentReference}` has no payment to capture yet.",
+                );
+            }
+
+            $intent = $this->stripe->paymentIntents->capture(
+                $intentReference,
+                $amount instanceof Money ? ['amount_to_capture' => StripeAmount::of($amount)] : [],
+                $this->options($idempotencyKey),
+            );
+        } catch (RateLimitException $rateLimited) {
+            // A 429 is an InvalidRequestException as well, and it answers nothing about the payment.
+            throw $rateLimited;
+        } catch (ApiErrorException $refusal) {
+            if (! $this->refusesThePayment($refusal)) {
+                throw $refusal;
+            }
+
+            return new CaptureResult(
+                successful: false,
+                reference: '',
+                amount: $amount,
+                failureCode: $this->refusalCodeOf($refusal),
+                failureMessage: $refusal->getMessage(),
+            );
+        }
+
+        return new CaptureResult(
+            successful: $intent->status === PaymentIntent::STATUS_SUCCEEDED,
+            reference: $intent->id,
+            amount: $this->receivedOf($intent) ?? $amount,
+            status: $intent->status,
+        );
+    }
+
+    /**
+     * End the hold of a payment Stripe only authorized, so nothing moves.
+     *
+     * A payment Stripe has already captured, or one it keeps for another reason, comes back as not released, with
+     * Stripe's code and words. A Checkout Session whose customer has not paid holds no payment yet, and cancel()
+     * ends it instead, by expiring it.
+     */
+    public function release(string $paymentReference): PaymentCancellation
+    {
+        try {
+            $intentReference = $this->intentHeldBy($paymentReference);
+
+            if ($intentReference === null) {
+                return new PaymentCancellation(
+                    $paymentReference,
+                    canceled: false,
+                    failureCode: 'no_payment_intent',
+                    failureMessage: "The Checkout Session `{$paymentReference}` holds no payment yet; cancel it instead, which expires it.",
+                );
+            }
+
+            $intent = $this->stripe->paymentIntents->cancel($intentReference);
+        } catch (RateLimitException $rateLimited) {
+            // A 429 is an InvalidRequestException as well, and it answers nothing about the payment.
+            throw $rateLimited;
+        } catch (ApiErrorException $refusal) {
+            if (! $this->refusesThePayment($refusal)) {
+                throw $refusal;
+            }
+
+            return new PaymentCancellation(
+                $paymentReference,
+                canceled: false,
+                failureCode: $this->refusalCodeOf($refusal),
+                failureMessage: $refusal->getMessage(),
+            );
+        }
+
+        $released = $intent->status === PaymentIntent::STATUS_CANCELED;
+
+        return new PaymentCancellation($paymentReference, canceled: $released, failureCode: $released ? null : $intent->status);
+    }
+
+    /**
      * Gives back part of the application fee on a destination payment, after the refund was made without it.
      *
      * The refund key goes into the fee refund's metadata as well as into its idempotency key. Stripe forgets an
@@ -417,6 +519,39 @@ final readonly class StripePaymentRails implements CancelsPayments, PaymentRails
     }
 
     /**
+     * The capture of the payment as Stripe holds it: what Stripe received of the payment, and nothing while it only
+     * holds the amount, after the hold was released, or for a Checkout Session the customer has not paid.
+     *
+     * Stripe captures a payment once and keeps no record of the capture apart from the payment, so the list holds one
+     * capture at most, with no key and no moment: the payment names when it was created, not when it was captured. A
+     * capture repeated after the idempotency key ran out is refused by Stripe rather than made a second time.
+     *
+     * @return list<CaptureState>
+     */
+    public function capturesOf(string $paymentReference): array
+    {
+        $intentReference = $this->intentHeldBy($paymentReference);
+
+        if ($intentReference === null) {
+            return [];
+        }
+
+        $intent = $this->stripe->paymentIntents->retrieve($intentReference);
+        $received = $this->receivedOf($intent);
+
+        if (! $received instanceof Money) {
+            return [];
+        }
+
+        return [new CaptureState(
+            reference: $intent->id,
+            key: null,
+            status: $intent->status === PaymentIntent::STATUS_SUCCEEDED ? CaptureStatus::Succeeded : CaptureStatus::Pending,
+            amount: $received,
+        )];
+    }
+
+    /**
      * The payment intent a refund has to name for this charge reference.
      *
      * A reference is usually the intent itself: the one-time lanes record the PaymentIntent they created. A
@@ -444,6 +579,53 @@ final readonly class StripePaymentRails implements CancelsPayments, PaymentRails
         }
 
         return $intent;
+    }
+
+    /**
+     * The payment intent a reference holds: a Checkout Session's own once its customer has paid, null before that.
+     * Every other reference is the payment intent itself.
+     */
+    private function intentHeldBy(string $reference): ?string
+    {
+        if (! str_starts_with($reference, 'cs_')) {
+            return $reference;
+        }
+
+        $intent = $this->stripe->checkout->sessions->retrieve($reference)->payment_intent;
+
+        if ($intent instanceof PaymentIntent) {
+            return $intent->id;
+        }
+
+        return is_string($intent) && $intent !== '' ? $intent : null;
+    }
+
+    /** What the customer was charged, where the intent says it. */
+    private function receivedOf(PaymentIntent $intent): ?Money
+    {
+        $amount = $intent->amount_received;
+
+        if ($amount <= 0) {
+            return null;
+        }
+
+        return StripeAmount::toMoney($amount, $intent->currency);
+    }
+
+    /** Whether Stripe refused the request for this payment, rather than failing to answer or refusing the account. */
+    private function refusesThePayment(ApiErrorException $error): bool
+    {
+        $status = $error->getHttpStatus();
+
+        return is_int($status) && $status >= 400 && $status < 500 && ! in_array($status, [401, 403, 429], true);
+    }
+
+    /** Stripe's code for a refusal, or its HTTP status where it names none. */
+    private function refusalCodeOf(ApiErrorException $error): string
+    {
+        $code = $error->getStripeCode();
+
+        return is_string($code) && $code !== '' ? $code : (string) $error->getHttpStatus();
     }
 
     /**

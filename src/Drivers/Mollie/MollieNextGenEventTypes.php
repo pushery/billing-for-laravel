@@ -49,11 +49,14 @@ final class MollieNextGenEventTypes
     private const array DECIDED_AGAINST = [
         'file' => 'file storage is not billing',
         'profile' => 'a Mollie profile is account administration, not a customer subscription',
+        'business-account' => 'the platform\'s own banking, not a merchant relationship',
+        'business-account-draft-transfer' => 'the platform\'s own banking, not a merchant relationship',
         'business-account-transfer' => 'the platform\'s own banking, not a merchant relationship',
         'connect-balance-transfer' => 'the platform\'s own banking, not a merchant relationship',
         'unmatched-credit-transfer' => 'an unattributed inbound transfer is a reconciliation subject',
         'sales-invoice' => "Mollie's own invoices to the platform, not the invoices this package issues",
         'balance-transaction' => 'a balance movement is the aggregate of things already recorded',
+        'report' => 'a report Mollie compiles is about the platform\'s account, not about a payment of a customer',
         'payment-link' => 'a payment link is a checkout this package does not create',
 
         // Not a permanent no. The SDK ships no dispute resource and no dispute endpoint, so the only source

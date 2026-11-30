@@ -28,9 +28,13 @@ final readonly class StripeCaptures
     public function __construct(private Repository $config) {}
 
     /**
+     * The idempotency key makes Stripe answer a repeated capture with the first one for as long as it remembers the
+     * key, a day. A capture repeated after that is refused, since Stripe captures a payment once.
+     *
      * @param  ?Money  $amount  the part to capture, or null for the whole authorized amount
+     * @param  ?string  $idempotencyKey  your own reference for this capture, a parcel's for instance
      */
-    public function capture(PaymentAccount $account, string $paymentReference, ?Money $amount = null): CaptureResult
+    public function capture(PaymentAccount $account, string $paymentReference, ?Money $amount = null, ?string $idempotencyKey = null): CaptureResult
     {
         $client = $this->client($account);
 
@@ -50,6 +54,7 @@ final readonly class StripeCaptures
             $intent = $client->paymentIntents->capture(
                 $intentReference,
                 $amount instanceof Money ? ['amount_to_capture' => StripeAmount::of($amount)] : [],
+                $idempotencyKey === null ? [] : ['idempotency_key' => $idempotencyKey],
             );
         } catch (RateLimitException $rateLimited) {
             // A 429 is an InvalidRequestException as well, and it answers nothing about the payment.

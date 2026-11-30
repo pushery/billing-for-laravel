@@ -12,26 +12,35 @@ use Mollie\Api\Http\Data\Date;
 use Mollie\Api\Http\Request;
 use Mollie\Api\Http\Requests\CancelPaymentRequest;
 use Mollie\Api\Http\Requests\CreateMandateRequest;
+use Mollie\Api\Http\Requests\CreatePaymentCaptureRequest;
 use Mollie\Api\Http\Requests\CreatePaymentRefundRequest;
 use Mollie\Api\Http\Requests\CreatePaymentRequest;
+use Mollie\Api\Http\Requests\GetPaginatedPaymentCapturesRequest;
 use Mollie\Api\Http\Requests\GetPaginatedPaymentRefundsRequest;
 use Mollie\Api\Http\Requests\GetPaymentRequest;
+use Mollie\Api\Http\Requests\ReleasePaymentAuthorizationRequest;
 use Mollie\Api\MollieApiClient;
+use Mollie\Api\Resources\Capture;
 use Mollie\Api\Resources\CursorCollection;
 use Mollie\Api\Resources\Mandate;
 use Mollie\Api\Resources\Payment;
 use Mollie\Api\Resources\Refund;
 use Mollie\Api\Types\MandateMethod;
 use Pushery\Billing\Contracts\CancelsPayments;
+use Pushery\Billing\Contracts\CapturesPayments;
 use Pushery\Billing\Contracts\CollectsDirectDebits;
 use Pushery\Billing\Contracts\EstablishesMandateByRedirect;
 use Pushery\Billing\Contracts\EstablishesMandateWithMethods;
 use Pushery\Billing\Contracts\PaymentRails;
+use Pushery\Billing\Contracts\ReadsCaptures;
 use Pushery\Billing\Contracts\ReadsRefunds;
+use Pushery\Billing\Enums\CaptureStatus;
 use Pushery\Billing\Enums\RefundStatus;
 use Pushery\Billing\Exceptions\DirectDebitMandateRefused;
 use Pushery\Billing\Exceptions\MandateNeedsRedirect;
 use Pushery\Billing\Support\CheckoutUrls;
+use Pushery\Billing\ValueObjects\CaptureResult;
+use Pushery\Billing\ValueObjects\CaptureState;
 use Pushery\Billing\ValueObjects\ChargeNarrative;
 use Pushery\Billing\ValueObjects\ChargeOptions;
 use Pushery\Billing\ValueObjects\ChargeResult;
@@ -72,7 +81,7 @@ use UnexpectedValueException;
  * `paid` is success; `failed`, `canceled` and `expired` are declines; everything else is `pending`, which
  * the engine reads as "not yet" rather than as "no".
  */
-final readonly class MolliePaymentRails implements CancelsPayments, CollectsDirectDebits, EstablishesMandateByRedirect, EstablishesMandateWithMethods, PaymentRails, ReadsRefunds
+final readonly class MolliePaymentRails implements CancelsPayments, CapturesPayments, CollectsDirectDebits, EstablishesMandateByRedirect, EstablishesMandateWithMethods, PaymentRails, ReadsCaptures, ReadsRefunds
 {
     /** The methods for which Mollie takes a first payment of 0.00, from its guide to recurring payments. */
     private const array ZERO_AMOUNT_METHODS = ['creditcard', 'paypal', 'bacs'];
@@ -95,13 +104,14 @@ final readonly class MolliePaymentRails implements CancelsPayments, CollectsDire
     private const string SEPA_MANDATE = 'directdebit';
 
     /** The most entries Mollie puts on one page of a list. */
-    private const int REFUND_PAGE_SIZE = 250;
+    private const int LIST_PAGE_SIZE = 250;
 
     /**
-     * The pages one read of a payment's refunds follows, 5,000 refunds in all. A payment carries a handful, so a list
-     * that goes on past this is not ending, and the read stops with an exception rather than report part of it.
+     * The pages one read of a payment's refunds or captures follows, 5,000 entries in all. A payment carries a handful
+     * of either, so a list that goes on past this is not ending, and the read stops with an exception rather than
+     * report part of it.
      */
-    private const int REFUND_PAGE_LIMIT = 20;
+    private const int LIST_PAGE_LIMIT = 20;
 
     public function __construct(
         private MollieApiClient $client,
@@ -428,6 +438,83 @@ final readonly class MolliePaymentRails implements CancelsPayments, CollectsDire
     }
 
     /**
+     * Capture a payment Mollie only authorized, in full or in part, in the client's mode.
+     *
+     * Mollie keeps a text with every capture, and the rails send the neutral `Capture`: the customer reads the
+     * payment's own description, not this one. The idempotency key goes on the request, so Mollie answers a repeated
+     * capture with the first one for as long as it remembers the key, and into the capture's metadata, where
+     * capturesOf() finds it after that. A capture Mollie refuses comes back with its status and words, and a refusal
+     * that says nothing about the payment (credentials, a rate limit, an outage) travels, as a refund's does. A
+     * capture Mollie accepts is `pending` until the money moves, and it is reported as successful, because a capture
+     * reported as failed would invite a second one.
+     */
+    public function capture(string $paymentReference, ?Money $amount = null, ?string $idempotencyKey = null): CaptureResult
+    {
+        try {
+            $capture = $this->keyed($idempotencyKey, new CreatePaymentCaptureRequest(
+                $paymentReference,
+                'Capture',
+                $amount instanceof Money ? MollieAmount::toMollie($amount) : null,
+                $this->traceOf($idempotencyKey),
+            ));
+        } catch (RequestException $refusal) {
+            $status = $refusal->getStatusCode();
+
+            if ($status < 400 || $status >= 500 || in_array($status, [401, 403, 429], true)) {
+                throw $refusal;
+            }
+
+            return new CaptureResult(
+                successful: false,
+                reference: '',
+                amount: $amount,
+                failureCode: (string) $status,
+                failureMessage: $refusal instanceof ApiException ? $refusal->getPlainMessage() : $refusal->getMessage(),
+            );
+        }
+
+        $capture = MollieValue::narrow($capture, Capture::class);
+        $status = $capture instanceof Capture ? MollieValue::of($capture->status) : null;
+
+        return new CaptureResult(
+            successful: $status !== 'failed',
+            reference: $capture instanceof Capture ? MollieValue::id($capture->id) : '',
+            amount: $capture instanceof Capture && isset($capture->amount) ? MollieAmount::fromResource($capture->amount) : $amount,
+            status: $status,
+            failureCode: $status === 'failed' ? $status : null,
+        );
+    }
+
+    /**
+     * End the hold of a payment Mollie only authorized, so nothing moves.
+     *
+     * Mollie ends an authorization through a release of its own, not through the cancellation of an open payment,
+     * and reports the payment canceled through its webhook. A payment Mollie keeps, one already captured for
+     * instance, comes back as not released, with Mollie's status and words.
+     */
+    public function release(string $paymentReference): PaymentCancellation
+    {
+        try {
+            $this->client->send(new ReleasePaymentAuthorizationRequest($paymentReference));
+        } catch (RequestException $refusal) {
+            $status = $refusal->getStatusCode();
+
+            if ($status < 400 || $status >= 500 || in_array($status, [401, 403, 429], true)) {
+                throw $refusal;
+            }
+
+            return new PaymentCancellation(
+                paymentReference: $paymentReference,
+                canceled: false,
+                failureCode: (string) $status,
+                failureMessage: $refusal instanceof ApiException ? $refusal->getPlainMessage() : $refusal->getMessage(),
+            );
+        }
+
+        return new PaymentCancellation($paymentReference, canceled: true);
+    }
+
+    /**
      * Every refund Mollie holds for the payment, read page by page.
      *
      * An answer that is not a list of refunds is refused rather than read as an empty one. A caller looks for its
@@ -438,7 +525,7 @@ final readonly class MolliePaymentRails implements CancelsPayments, CollectsDire
     public function refundsOf(string $chargeReference): array
     {
         $states = [];
-        $page = MollieValue::narrow($this->client->send(new GetPaginatedPaymentRefundsRequest($chargeReference, limit: self::REFUND_PAGE_SIZE)), CursorCollection::class);
+        $page = MollieValue::narrow($this->client->send(new GetPaginatedPaymentRefundsRequest($chargeReference, limit: self::LIST_PAGE_SIZE)), CursorCollection::class);
 
         for ($read = 1; ; $read++) {
             if (! $page instanceof CursorCollection) {
@@ -455,8 +542,8 @@ final readonly class MolliePaymentRails implements CancelsPayments, CollectsDire
                 return $states;
             }
 
-            if ($read >= self::REFUND_PAGE_LIMIT) {
-                throw new UnexpectedValueException('Mollie lists more than '.(self::REFUND_PAGE_SIZE * self::REFUND_PAGE_LIMIT)." refunds for payment {$chargeReference}, so the list was not read to its end.");
+            if ($read >= self::LIST_PAGE_LIMIT) {
+                throw new UnexpectedValueException('Mollie lists more than '.(self::LIST_PAGE_SIZE * self::LIST_PAGE_LIMIT)." refunds for payment {$chargeReference}, so the list was not read to its end.");
             }
 
             $page = MollieValue::narrow($page->next(), CursorCollection::class);
@@ -476,6 +563,42 @@ final readonly class MolliePaymentRails implements CancelsPayments, CollectsDire
         }
 
         return MollieAmount::fromNullableResource($payment->amountRemaining);
+    }
+
+    /**
+     * Every capture Mollie holds for the payment, read page by page.
+     *
+     * An answer that is not a list of captures is refused rather than read as an empty one. A caller looks for its key
+     * here before it captures again, and a list read as empty would send it to capture a second time.
+     *
+     * @return list<CaptureState>
+     */
+    public function capturesOf(string $paymentReference): array
+    {
+        $states = [];
+        $page = MollieValue::narrow($this->client->send(new GetPaginatedPaymentCapturesRequest($paymentReference, limit: self::LIST_PAGE_SIZE)), CursorCollection::class);
+
+        for ($read = 1; ; $read++) {
+            if (! $page instanceof CursorCollection) {
+                throw new UnexpectedValueException("Mollie answered the captures of payment {$paymentReference} with something other than a list, so they are unknown rather than absent.");
+            }
+
+            foreach ($page as $capture) {
+                $states[] = $capture instanceof Capture
+                    ? $this->captureStateOf($capture)
+                    : throw new UnexpectedValueException("Mollie's list of the captures of payment {$paymentReference} holds an entry of another kind.");
+            }
+
+            if (! $page->hasNext()) {
+                return $states;
+            }
+
+            if ($read >= self::LIST_PAGE_LIMIT) {
+                throw new UnexpectedValueException('Mollie lists more than '.(self::LIST_PAGE_SIZE * self::LIST_PAGE_LIMIT)." captures for payment {$paymentReference}, so the list was not read to its end.");
+            }
+
+            $page = MollieValue::narrow($page->next(), CursorCollection::class);
+        }
     }
 
     /**
@@ -502,12 +625,36 @@ final readonly class MolliePaymentRails implements CancelsPayments, CollectsDire
     }
 
     /**
-     * The key {@see self::refund()} stored in a refund's metadata, or null where it stored none.
+     * One capture in the words every provider shares, with the key {@see self::capture()} stored in its metadata and
+     * the moment Mollie names for it.
+     *
+     * A status Mollie adds later reads as pending, as a refund's does: a capture that may still move the money is not
+     * one to make a second time.
+     */
+    private function captureStateOf(Capture $capture): CaptureState
+    {
+        return new CaptureState(
+            reference: MollieValue::id($capture->id),
+            key: $this->keyIn($capture->metadata),
+            status: match (MollieValue::of($capture->status)) {
+                'succeeded' => CaptureStatus::Succeeded,
+                'failed' => CaptureStatus::Failed,
+                default => CaptureStatus::Pending,
+            },
+            amount: MollieAmount::fromResource($capture->amount),
+            madeAt: MollieValue::moment($capture->createdAt),
+        );
+    }
+
+    /**
+     * The key {@see self::refund()} or {@see self::capture()} stored in the metadata of a refund or a capture, or null
+     * where it stored none.
      *
      * The parameter stays `mixed`, because the two majors of the SDK disagree about the type: version 4 declares the
      * metadata as an object, version 3 leaves it as the JSON decoder made it.
      *
-     * @param  mixed  $metadata  a refund's metadata: an object on version 4 of the SDK, decoded JSON on version 3
+     * @param  mixed  $metadata  a refund's or a capture's metadata: an object on version 4 of the SDK, decoded JSON on
+     *                           version 3
      */
     private function keyIn(mixed $metadata): ?string
     {
