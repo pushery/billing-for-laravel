@@ -4,6 +4,14 @@ All notable changes to `pushery/billing-for-laravel` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.74.0] - 2026-12-01
+
+### ✨ Added
+
+- **A Stripe account reports the money on each customer's balance, and returns it to the customer's bank.** Money a bank transfer leaves on a customer's balance, such as the part of a payment that had arrived when the payment was canceled, a transfer that arrives after its payment was canceled, or a refund of a payment made by transfer, was reported nowhere and stayed at Stripe. Each movement of the balance now arrives as an `AccountCustomerBalanceChanged`, with Stripe's name for it in `type` and the payment or the refund it names. `StripeAccountCustomers::refundBalance()` returns money from the balance to the customer's bank, and each state of that return arrives as an `AccountCustomerBalanceRefundChanged`. An account connected before this release receives neither event until its webhook endpoint subscribes to `customer_cash_balance_transaction.created`: call `StripeAccountSetup::updateWebhookEndpoint($account, $endpointId)` once for each such account.
+
+- **`StripeAccountSetup::updateWebhookEndpoint()` brings the endpoint of an existing account up to date.** It subscribes the endpoint to every event the account's webhooks read that it misses, keeps the events it has, and answers with the types it added. The chargeback events an older endpoint lacks no longer need adding in Stripe's dashboard.
+
 ## [0.73.0] - 2026-11-30
 
 ### ✨ Added
@@ -8827,7 +8835,8 @@ named — the range contained their changes without being exclusive to them, and
 - One subscription-state row per owner is enforced, and same-second out-of-order
   webhooks can no longer restore access to a canceled subscription.
 
-[Unreleased]: https://github.com/pushery/billing-for-laravel/compare/v0.73.0...HEAD
+[Unreleased]: https://github.com/pushery/billing-for-laravel/compare/v0.74.0...HEAD
+[0.74.0]: https://github.com/pushery/billing-for-laravel/compare/v0.73.0...v0.74.0
 [0.73.0]: https://github.com/pushery/billing-for-laravel/compare/v0.72.0...v0.73.0
 [0.72.0]: https://github.com/pushery/billing-for-laravel/compare/v0.71.0...v0.72.0
 [0.71.0]: https://github.com/pushery/billing-for-laravel/compare/v0.70.0...v0.71.0

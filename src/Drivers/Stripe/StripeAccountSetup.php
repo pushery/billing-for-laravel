@@ -88,6 +88,42 @@ final readonly class StripeAccountSetup
         return new StripeWebhookEndpoint($endpoint->id, $endpoint->secret ?? '');
     }
 
+    /**
+     * Subscribe the account's existing webhook endpoint to every event the account's webhooks read, and answer with the
+     * event types it was missing, in the order of that list. Where none is missing, nothing is sent.
+     *
+     * An endpoint keeps the events it was created with, so an endpoint created before the package read an event never
+     * receives it until it is brought up to date. The types the endpoint receives already stay, and an endpoint that
+     * receives every event misses none. An endpoint Stripe does not have, a key it does not accept, a limit or an outage
+     * reaches the caller as Stripe's exception.
+     *
+     * @return list<string>
+     */
+    public function updateWebhookEndpoint(PaymentAccount $account, string $endpointId): array
+    {
+        $stripe = $this->client($account);
+        $listed = $stripe->webhookEndpoints->retrieve($endpointId)->toArray()['enabled_events'] ?? null;
+        $enabled = [];
+
+        foreach (is_array($listed) ? $listed : [] as $type) {
+            if (is_string($type)) {
+                $enabled[] = $type;
+            }
+        }
+
+        if (in_array('*', $enabled, true)) {
+            return [];
+        }
+
+        $missing = array_values(array_diff(StripeAccountWebhookEventMapper::events(), $enabled));
+
+        if ($missing !== []) {
+            $stripe->webhookEndpoints->update($endpointId, ['enabled_events' => [...$enabled, ...$missing]]);
+        }
+
+        return $missing;
+    }
+
     /** Remove the account's webhook endpoint. An endpoint Stripe no longer has counts as removed. */
     public function removeWebhookEndpoint(PaymentAccount $account, string $endpointId): void
     {
