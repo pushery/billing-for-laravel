@@ -11,6 +11,8 @@ use Pushery\Billing\Contracts\NamesAnotherIdOfThePayment;
 use Pushery\Billing\Contracts\WebhookEventMapper;
 use Pushery\Billing\Enums\AccountPaymentStatus;
 use Pushery\Billing\Enums\ChargebackOutcome;
+use Pushery\Billing\Events\AccountCustomerBalanceChanged;
+use Pushery\Billing\Events\AccountCustomerBalanceRefundChanged;
 use Pushery\Billing\Events\AccountPaymentChanged;
 use Pushery\Billing\ValueObjects\ChargeOptions;
 use Pushery\Billing\ValueObjects\Money;
@@ -61,11 +63,17 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
      */
     private const array DISPUTE_EVENTS = ['charge.dispute.created', 'charge.dispute.funds_withdrawn', 'charge.dispute.funds_reinstated', 'charge.dispute.closed'];
 
-    /** The events about a refund, which report one only where it failed. */
+    /**
+     * The events about a refund. A refund of a payment is reported only where it failed; a return of money from a
+     * customer's balance to the customer's bank, which names no payment, at every state it reaches.
+     */
     private const array REFUND_EVENTS = ['refund.failed', 'refund.updated', 'charge.refund.updated'];
 
     /** The event about a Checkout Session that ran out before the customer paid. */
     private const string SESSION_EXPIRED = 'checkout.session.expired';
+
+    /** A movement of a customer's cash balance: money a bank transfer left there, or money on its way back to the bank. */
+    private const string CASH_BALANCE_MOVED = 'customer_cash_balance_transaction.created';
 
     /**
      * @param  ?bool  $accountTestmode  whether the account runs in Stripe's test mode, as the application named it on its
@@ -85,7 +93,7 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
      */
     public static function events(): array
     {
-        return [...self::INTENT_EVENTS, 'charge.refunded', ...self::DISPUTE_EVENTS, ...self::REFUND_EVENTS, self::SESSION_EXPIRED];
+        return [...self::INTENT_EVENTS, 'charge.refunded', ...self::DISPUTE_EVENTS, ...self::REFUND_EVENTS, self::SESSION_EXPIRED, self::CASH_BALANCE_MOVED];
     }
 
     /**
@@ -95,7 +103,7 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
      * reference reaches this only from the application's own code, through
      * {@see AccountWebhooks::read()}.
      *
-     * @return iterable<AccountPaymentChanged>
+     * @return iterable<AccountPaymentChanged|AccountCustomerBalanceChanged|AccountCustomerBalanceRefundChanged>
      */
     public function map(Request $request): iterable
     {
@@ -105,8 +113,20 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
             return $this->ofReference($request->input('id'));
         }
 
-        [$type, $object] = $event;
+        [$type, $object, $testmode] = $event;
         $id = $object['id'] ?? null;
+
+        if ($type === self::CASH_BALANCE_MOVED) {
+            $moved = $this->ofCashBalanceMovement($object);
+
+            return $moved instanceof AccountCustomerBalanceChanged ? [$moved] : [];
+        }
+
+        if (in_array($type, self::REFUND_EVENTS, true) && $this->returnsABalance($object)) {
+            $returned = $this->ofBalanceRefund($object, $testmode);
+
+            return $returned instanceof AccountCustomerBalanceRefundChanged ? [$returned] : [];
+        }
 
         $change = match (true) {
             in_array($type, self::INTENT_EVENTS, true) => $this->ofIntentEvent($id),
@@ -128,8 +148,9 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
      * The payment an event is about, read from the event alone, as the change this mapper reports for it names the
      * payment: the intent an event about the intent is, the intent a charge, a dispute or a refund names, and the
      * Checkout Session that expired. An event this mapper reports nothing for is named all the same where it names an
-     * intent, such as a refund that went through. A request that carries no event, such as a reference a return page
-     * reads back, is no delivery and names none.
+     * intent, such as a refund that went through. A movement of a customer's balance is named by the payment intent it
+     * names, and otherwise by the customer; a return of a balance to the customer's bank by its refund. A request that
+     * carries no event, such as a reference a return page reads back, is no delivery and names none.
      */
     public function paymentReference(Request $request): ?string
     {
@@ -140,43 +161,61 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
         }
 
         [$type, $object] = $event;
-        $reference = in_array($type, self::INTENT_EVENTS, true) || $type === self::SESSION_EXPIRED
-            ? ($object['id'] ?? null)
-            : ($object['payment_intent'] ?? null);
+        $reference = match (true) {
+            in_array($type, self::INTENT_EVENTS, true), $type === self::SESSION_EXPIRED => $object['id'] ?? null,
+            $type === self::CASH_BALANCE_MOVED => $this->intentOfMovement($object) ?? ($object['customer'] ?? null),
+            in_array($type, self::REFUND_EVENTS, true) && $this->returnsABalance($object) => $object['id'] ?? null,
+            default => $object['payment_intent'] ?? null,
+        };
 
         return is_string($reference) && $reference !== '' ? $reference : null;
     }
 
     /**
-     * The payment intent an expired Checkout Session holds, which its payment goes by from the customer's first attempt
-     * to pay on. Every other event names its payment by one id, and a session nobody tried to pay holds no intent.
+     * The other id a delivery goes by: the payment intent an expired Checkout Session holds, which its payment goes by
+     * from the customer's first attempt to pay on, and the customer a movement of a balance or a return of one belongs
+     * to, so that the customer's id reaches every delivery about the customer's balance. Every other event names its
+     * payment by one id, and a session nobody tried to pay holds no intent.
      */
     public function otherPaymentReference(Request $request): ?string
     {
         $event = $this->eventIn($request);
 
-        if ($event === null || $event[0] !== self::SESSION_EXPIRED) {
+        if ($event === null) {
             return null;
         }
 
-        $intent = $event[1]['payment_intent'] ?? null;
+        [$type, $object] = $event;
+        $other = match (true) {
+            $type === self::SESSION_EXPIRED => $object['payment_intent'] ?? null,
+            $type === self::CASH_BALANCE_MOVED,
+            in_array($type, self::REFUND_EVENTS, true) && $this->returnsABalance($object) => $object['customer'] ?? null,
+            default => null,
+        };
 
-        return is_string($intent) && $intent !== '' ? $intent : null;
+        return is_string($other) && $other !== '' ? $other : null;
     }
 
     /**
-     * The type of the event a request carries and the object it is about, or null for a request that carries no event.
+     * The type of the event a request carries, the object it is about, and whether the event ran in test mode, or null
+     * for a request that carries no event. The event says its mode itself, `livemode: false`, which matters for an
+     * object that carries no mode of its own, such as a refund.
      *
-     * @return array{0: string, 1: array<array-key, mixed>}|null
+     * @return array{0: string, 1: array<array-key, mixed>, 2: bool}|null
      */
     private function eventIn(Request $request): ?array
     {
         $payload = json_decode($request->getContent(), true);
-        $type = is_array($payload) ? ($payload['type'] ?? null) : null;
-        $data = is_array($payload) ? ($payload['data'] ?? null) : null;
+
+        if (! is_array($payload)) {
+            return null;
+        }
+
+        $type = $payload['type'] ?? null;
+        $data = $payload['data'] ?? null;
         $object = is_array($data) ? ($data['object'] ?? null) : null;
 
-        return is_string($type) && is_array($object) ? [$type, $object] : null;
+        return is_string($type) && is_array($object) ? [$type, $object, ($payload['livemode'] ?? null) === false] : null;
     }
 
     /**
@@ -569,6 +608,119 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
             $cardCountry,
             $captureBefore,
             $this->accountTestmode,
+        );
+    }
+
+    /**
+     * A movement of a customer's cash balance, with the payment or the refund it names: Stripe names the payment intent
+     * of `applied_to_payment` and `unapplied_from_payment`, and the refund of `refunded_from_payment`, under the key of
+     * the type. A movement without its id, type, customer, currency or amounts is no report.
+     *
+     * @param  array<array-key, mixed>  $movement
+     */
+    private function ofCashBalanceMovement(array $movement): ?AccountCustomerBalanceChanged
+    {
+        $id = $movement['id'] ?? null;
+        $type = $movement['type'] ?? null;
+        $customer = $movement['customer'] ?? null;
+        $currency = $movement['currency'] ?? null;
+        $net = $movement['net_amount'] ?? null;
+        $ending = $movement['ending_balance'] ?? null;
+        $created = $movement['created'] ?? null;
+
+        if (! is_string($id) || ! is_string($type) || ! is_string($customer) || ! is_string($currency) || $currency === ''
+            || ! is_int($net) || ! is_int($ending) || ! is_int($created)) {
+            return null;
+        }
+
+        $details = $movement[$type] ?? null;
+        $refund = is_array($details) ? ($details['refund'] ?? null) : null;
+
+        return new AccountCustomerBalanceChanged(
+            provider: 'stripe',
+            account: $this->account,
+            customer: $customer,
+            transaction: $id,
+            type: $type,
+            netAmount: StripeAmount::toMoney($net, $currency),
+            endingBalance: StripeAmount::toMoney($ending, $currency),
+            paymentReference: $this->intentOfMovement($movement),
+            refundReference: is_string($refund) && $refund !== '' ? $refund : null,
+            testmode: ($movement['livemode'] ?? null) === false,
+            occurredAt: CarbonImmutable::createFromTimestamp($created),
+        );
+    }
+
+    /**
+     * The payment intent a movement of a customer's balance names under the key of its type, as `applied_to_payment`
+     * and `unapplied_from_payment` do, or null for a movement that names none.
+     *
+     * @param  array<array-key, mixed>  $movement
+     */
+    private function intentOfMovement(array $movement): ?string
+    {
+        $type = $movement['type'] ?? null;
+        $details = is_string($type) ? ($movement[$type] ?? null) : null;
+        $intent = is_array($details) ? ($details['payment_intent'] ?? null) : null;
+
+        return is_string($intent) && $intent !== '' ? $intent : null;
+    }
+
+    /**
+     * Whether a refund returns money from a customer's balance to the customer's bank. Such a refund names its customer
+     * and neither a payment intent nor a charge, and every refund of a payment names both.
+     *
+     * @param  array<array-key, mixed>  $refund
+     */
+    private function returnsABalance(array $refund): bool
+    {
+        $customer = $refund['customer'] ?? null;
+
+        return ($refund['payment_intent'] ?? null) === null
+            && ($refund['charge'] ?? null) === null
+            && is_string($customer) && $customer !== '';
+    }
+
+    /**
+     * Where a return of money from a customer's balance to the customer's bank stands, read from the refund the event
+     * carries. A refund without its id, status, amount or currency is no report.
+     *
+     * @param  array<array-key, mixed>  $refund
+     * @param  bool  $testmode  whether the event ran in test mode, since a refund carries no mode of its own
+     */
+    private function ofBalanceRefund(array $refund, bool $testmode): ?AccountCustomerBalanceRefundChanged
+    {
+        $id = $refund['id'] ?? null;
+        $status = $refund['status'] ?? null;
+        $amount = $refund['amount'] ?? null;
+        $currency = $refund['currency'] ?? null;
+        $customer = $refund['customer'] ?? null;
+        $reason = $refund['failure_reason'] ?? null;
+        $metadata = $refund['metadata'] ?? null;
+
+        if (! is_string($id) || $id === '' || ! is_string($status) || $status === '' || ! is_int($amount)
+            || ! is_string($currency) || $currency === '' || ! is_string($customer)) {
+            return null;
+        }
+
+        $kept = [];
+
+        foreach (is_array($metadata) ? $metadata : [] as $key => $value) {
+            if (is_string($key) && (is_string($value) || is_int($value))) {
+                $kept[$key] = $value;
+            }
+        }
+
+        return new AccountCustomerBalanceRefundChanged(
+            provider: 'stripe',
+            account: $this->account,
+            customer: $customer,
+            refund: $id,
+            status: $status,
+            amount: StripeAmount::toMoney($amount, $currency),
+            failureReason: is_string($reason) && $reason !== '' ? $reason : null,
+            metadata: $kept,
+            testmode: $testmode,
         );
     }
 

@@ -5,16 +5,23 @@ declare(strict_types=1);
 namespace Pushery\Billing\Drivers\Stripe;
 
 use Illuminate\Contracts\Config\Repository;
+use InvalidArgumentException;
+use Pushery\Billing\ValueObjects\Money;
 use Pushery\Billing\ValueObjects\PaymentAccount;
 use Pushery\Billing\ValueObjects\PaymentAddress;
+use Stripe\Exception\ApiErrorException;
 
 /**
- * Creates a customer on a Stripe payment account, for the payments that belong to one.
+ * The customers of a Stripe payment account, for the payments that belong to one, and the money their balances hold.
  *
  * A bank transfer on Stripe's checkout page is paid into the balance of a customer of the account, and Stripe opens one
  * account for each customer's transfers. So the application creates the customer once per person who buys, keeps the
  * `cus_…` id, and names it as the `customerReference` of every charge of that person. The name and the email come from
  * the address, and an idempotency key makes a creation that is sent again return the customer the first one created.
+ *
+ * Money can stay on that balance: a transfer that arrives after its payment was canceled, the part of a payment that
+ * had arrived when the payment was canceled, a refund of a payment made from the balance. Each movement of the balance
+ * arrives as an `AccountCustomerBalanceChanged`, and refundBalance() returns such money to the customer's bank.
  */
 final readonly class StripeAccountCustomers
 {
@@ -26,8 +33,6 @@ final readonly class StripeAccountCustomers
      */
     public function create(PaymentAccount $account, ?PaymentAddress $address = null, array $metadata = [], ?string $idempotencyKey = null): string
     {
-        $version = $this->config->get('billing.stripe.api_version');
-        $client = StripeAccountClient::for($account, is_string($version) && $version !== '' ? $version : StripeServiceProvider::STRIPE_API_VERSION);
         $name = trim(implode(' ', array_filter([$address?->givenName, $address?->familyName], is_string(...))));
         $location = array_filter([
             'line1' => $address?->streetAndNumber,
@@ -47,13 +52,56 @@ final readonly class StripeAccountCustomers
         ], $this->isGiven(...));
 
         // @phpstan-ignore argument.type (the SDK's generated shape cannot express a payload assembled at run time)
-        return $client->customers->create($params, $idempotencyKey === null ? [] : ['idempotency_key' => $idempotencyKey])->id;
+        return $this->client($account)->customers->create($params, $idempotencyKey === null ? [] : ['idempotency_key' => $idempotencyKey])->id;
     }
 
     /**
-     * Whether a field of the customer goes to Stripe, which takes no null for it.
+     * Return money from the balance of a customer of the account to the customer's bank, and answer with the refund's
+     * id, `re_…`, which every later report about it names.
      *
-     * @param  mixed  $value  a field of the customer, a string or the parts of its address
+     * Stripe asks the customer for their bank details by email, at the address the customer carries on the account or
+     * at $instructionsEmail, and waits 45 days for them. Without either address Stripe refuses the refund. Where the
+     * refund stands arrives as an `AccountCustomerBalanceRefundChanged`. The balance reports the money leaving it as an
+     * `AccountCustomerBalanceChanged` of type `return_initiated`, and coming back as `return_canceled` where the return
+     * is canceled.
+     *
+     * @param  Money  $amount  what goes back, at most what the balance holds in that currency
+     * @param  array<string, string|int>  $metadata  values to keep with the refund, which each report about it carries
+     * @return string the refund's id on the account, `re_…`
+     *
+     * @throws InvalidArgumentException when $customer is empty or $amount is not above zero, before anything reaches Stripe
+     * @throws ApiErrorException when Stripe refuses the refund, such as for a customer it has no address to write to
+     */
+    public function refundBalance(PaymentAccount $account, string $customer, Money $amount, ?string $instructionsEmail = null, array $metadata = [], ?string $idempotencyKey = null): string
+    {
+        if (trim($customer) === '' || ! $amount->isPositive()) {
+            throw new InvalidArgumentException("A refund of a customer's balance needs the customer's id and an amount above zero.");
+        }
+
+        $params = array_filter([
+            'amount' => StripeAmount::of($amount),
+            'currency' => strtolower($amount->currency),
+            'customer' => $customer,
+            'origin' => 'customer_balance',
+            'instructions_email' => $instructionsEmail,
+            'metadata' => $metadata === [] ? null : $metadata,
+        ], $this->isGiven(...));
+
+        // @phpstan-ignore argument.type (the SDK's generated shape cannot express a payload assembled at run time)
+        return $this->client($account)->refunds->create($params, $idempotencyKey === null ? [] : ['idempotency_key' => $idempotencyKey])->id;
+    }
+
+    private function client(PaymentAccount $account): TimedStripeClient
+    {
+        $version = $this->config->get('billing.stripe.api_version');
+
+        return StripeAccountClient::for($account, is_string($version) && $version !== '' ? $version : StripeServiceProvider::STRIPE_API_VERSION);
+    }
+
+    /**
+     * Whether a field goes to Stripe, which takes no null for it.
+     *
+     * @param  mixed  $value  a field of the request, a string, a number or a list of values
      */
     private function isGiven(mixed $value): bool
     {
