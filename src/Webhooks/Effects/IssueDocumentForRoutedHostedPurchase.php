@@ -278,11 +278,10 @@ final readonly class IssueDocumentForRoutedHostedPurchase implements RepeatableE
     /**
      * What kind of thing this add-on is, where the catalog can say.
      *
-     * A method rather than a ternary at the call site, and the reason is the coverage floor rather than
-     * taste: pcov cannot mark both arms of a multi-line ternary, so the `null` arm of one reads as dead on
-     * every run and no test can lift it. The branch itself is real — a consumer's own catalog implements
-     * `AddonCatalog` and need not implement {@see SuppliesProductArchetypes}, and one that does not
-     * classify answers null, which produces a document that states less rather than one that states a guess.
+     * A method rather than a ternary at the call site, so the `null` answer is a branch of its own. The
+     * branch is real: a consumer's own catalog implements `AddonCatalog` and need not implement
+     * {@see SuppliesProductArchetypes}, and one that does not classify answers null, which produces a
+     * document that states less rather than one that states a guess.
      */
     private function archetypeOf(string $addonKey): ?TaxArchetype
     {

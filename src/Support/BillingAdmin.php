@@ -91,7 +91,8 @@ final readonly class BillingAdmin
      */
     public function comp(Model $owner, string $tierKey, ?string $reason = null, ?Model $actor = null): void
     {
-        $owner->forceFill([$this->tierColumn() => $tierKey])->save();
+        $owner->setAttribute($this->tierColumn(), $tierKey);
+        $owner->save();
 
         $this->log->record('admin.comp', $owner, ['tier' => $tierKey, 'reason' => $reason], AuditSource::Admin, $actor);
     }
@@ -102,7 +103,7 @@ final readonly class BillingAdmin
      * Answers whether there was a running subscription to cancel, in the scope and of the type named: the
      * platform's default contract unless a merchant or a type is given. The row read is the one the actions end,
      * the latest in that scope, and it counts as running unless it is terminated or in a terminal state. Nothing
-     * running is reported rather than recorded. The actions return quietly when they find no row, and recording
+     * running is reported rather than recorded. The actions return when they find no row, and recording
      * the cancel anyway told support a subscription had ended that went on billing.
      */
     public function cancel(Model $owner, ?string $reason = null, ?Model $actor = null, ?MerchantScope $merchant = null, ?string $type = null): bool
@@ -339,9 +340,6 @@ final readonly class BillingAdmin
 
         // Frozen at the supply, not read as of today: a creator who has since registered for VAT must not
         // retroactively change how a sale made before that is corrected.
-        //
-        // On one line, and not a style choice — do not fold it back. php-code-coverage 14 counts the
-        // continuation line of a multi-line ternary as executable and never records it as hit.
         $suppliedOn = $charge->settled_at instanceof Carbon ? CarbonImmutable::parse($charge->settled_at) : CarbonImmutable::now();
 
         $corrector->correct(

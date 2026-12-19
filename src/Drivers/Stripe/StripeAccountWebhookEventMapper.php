@@ -23,6 +23,7 @@ use Stripe\Exception\InvalidRequestException;
 use Stripe\Exception\PermissionException;
 use Stripe\Exception\RateLimitException;
 use Stripe\StripeClient;
+use UnexpectedValueException;
 
 /**
  * Reports the signed events about the payments of one Stripe payment account as AccountPaymentChanged.
@@ -103,7 +104,13 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
      * reference reaches this only from the application's own code, through
      * {@see AccountWebhooks::read()}.
      *
+     * An event or an answer it cannot read is refused with the id of the payment or of the object it can name, rather
+     * than read as a payment with nothing to report. The receiver then answers no 200 and leaves the delivery
+     * unhandled, so Stripe delivers it again.
+     *
      * @return iterable<AccountPaymentChanged|AccountCustomerBalanceChanged|AccountCustomerBalanceRefundChanged>
+     *
+     * @throws UnexpectedValueException where Stripe states an event, a payment or a dispute in a way the package cannot read
      */
     public function map(Request $request): iterable
     {
@@ -117,23 +124,20 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
         $id = $object['id'] ?? null;
 
         if ($type === self::CASH_BALANCE_MOVED) {
-            $moved = $this->ofCashBalanceMovement($object);
-
-            return $moved instanceof AccountCustomerBalanceChanged ? [$moved] : [];
+            return [$this->ofCashBalanceMovement($object)];
         }
 
         if (in_array($type, self::REFUND_EVENTS, true) && $this->returnsABalance($object)) {
-            $returned = $this->ofBalanceRefund($object, $testmode);
-
-            return $returned instanceof AccountCustomerBalanceRefundChanged ? [$returned] : [];
+            return [$this->ofBalanceRefund($object, $testmode)];
         }
 
+        $intent = $object['payment_intent'] ?? null;
         $change = match (true) {
-            in_array($type, self::INTENT_EVENTS, true) => $this->ofIntentEvent($id),
-            $type === 'charge.refunded' => $this->ofNamedIntent($object['payment_intent'] ?? null),
-            in_array($type, self::DISPUTE_EVENTS, true) => $this->ofNamedIntent($object['payment_intent'] ?? null, dispute: $object),
+            in_array($type, self::INTENT_EVENTS, true) => $this->ofIntentEvent($type, $id),
+            $type === 'charge.refunded' => $this->ofNamedIntent($this->intentNamedBy($type, $id, $intent)),
+            in_array($type, self::DISPUTE_EVENTS, true) => $this->ofNamedIntent($this->intentNamedBy($type, $id, $intent), dispute: $object),
             in_array($type, self::REFUND_EVENTS, true) && ($object['status'] ?? null) === 'failed' => $this->ofNamedIntent(
-                $object['payment_intent'] ?? null,
+                $this->intentNamedBy($type, $id, $intent),
                 AccountPaymentStatus::RefundFailed,
                 refund: is_string($id) ? $id : null,
             ),
@@ -220,13 +224,16 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
 
     /**
      * What an event about the intent itself reports: the intent it names, read back as a reference to it would be. A
-     * `payment_intent.succeeded` delivered after a refund reports the refund, and so does a replay of it.
+     * `payment_intent.succeeded` delivered after a refund reports the refund, and so does a replay of it. An event
+     * whose intent carries no id the package can read is refused, so the delivery stays unhandled and comes again.
      *
      * @param  mixed  $intentId  the intent the event's object names, untyped in the SDK's StripeObject
      */
-    private function ofIntentEvent(mixed $intentId): ?AccountPaymentChanged
+    private function ofIntentEvent(string $type, mixed $intentId): ?AccountPaymentChanged
     {
-        return is_string($intentId) && $intentId !== '' ? $this->ofIntentReference($intentId) : null;
+        return is_string($intentId) && $intentId !== ''
+            ? $this->ofIntentReference($intentId)
+            : throw new UnexpectedValueException("Stripe reported {$type} for a payment intent without an id the package can read.");
     }
 
     /**
@@ -235,14 +242,15 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
      *
      * @param  array<array-key, mixed>  $intent
      */
-    private function ofIntent(array $intent, AccountPaymentStatus $status): ?AccountPaymentChanged
+    private function ofIntent(array $intent, AccountPaymentStatus $status): AccountPaymentChanged
     {
-        $amount = $this->moneyOf($intent);
         $id = $intent['id'] ?? null;
 
-        if (! $amount instanceof Money || ! is_string($id)) {
-            return null;
+        if (! is_string($id) || $id === '') {
+            throw new UnexpectedValueException('Stripe answered a payment intent without an id the package can read.');
         }
+
+        $amount = $this->amountOfThePayment($id, $intent);
 
         return $this->change(
             $id,
@@ -296,17 +304,22 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
     /**
      * A Checkout Session read back: an expired one as `checkout.session.expired` reports it, a completed one through
      * its payment intent, as the intent's events report it, and an open one as nothing. The customer may still pay an
-     * open session, with another method after a declined one, so it has no state to report yet.
+     * open session, with another method after a declined one, so it has no state to report yet. A completed session
+     * without a payment intent the package can read, and a status it does not know, are refused with Stripe's word.
      */
     private function ofSessionReference(string $sessionId): ?AccountPaymentChanged
     {
         $session = $this->stripe->checkout->sessions->retrieve($sessionId)->toArray();
         $intent = $session['payment_intent'] ?? null;
+        $status = $session['status'] ?? null;
 
-        return match ($session['status'] ?? null) {
+        return match ($status) {
             'expired' => $this->ofExpiredSession($session),
-            'complete' => is_string($intent) && $intent !== '' ? $this->ofIntentReference($intent) : null,
-            default => null,
+            'complete' => is_string($intent) && $intent !== ''
+                ? $this->ofIntentReference($intent)
+                : throw new UnexpectedValueException("Stripe answered the completed Checkout Session {$sessionId} without a payment intent the package can read."),
+            'open' => null,
+            default => throw new UnexpectedValueException("Stripe answered the Checkout Session {$sessionId} ".$this->unknownStatus($status).'.'),
         };
     }
 
@@ -314,20 +327,23 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
      * A payment intent read back, in the status its own state names, as the intent's events report it. One that still
      * waits for a method, a confirmation or an authentication reports nothing; one whose last attempt was declined
      * reports `Failed`, as `payment_intent.payment_failed` does. A bank transfer waiting for its money reports
-     * `Pending`, with the account and the reference to pay with.
+     * `Pending`, with the account and the reference to pay with. A status the package does not know is refused with
+     * Stripe's word, so the delivery stays unhandled rather than reporting nothing about a payment that moved.
      */
     private function ofIntentReference(string $intentId): ?AccountPaymentChanged
     {
         $intent = $this->stripe->paymentIntents->retrieve($intentId, ['expand' => ['latest_charge']])->toArray();
+        $status = $intent['status'] ?? null;
 
-        return match ($intent['status'] ?? null) {
+        return match ($status) {
             'succeeded' => $this->standingOf($intentId, $intent),
             'processing' => $this->ofIntent($intent, AccountPaymentStatus::Pending),
             'requires_capture' => $this->ofIntent($intent, AccountPaymentStatus::Authorized),
             'canceled' => $this->ofIntent($intent, AccountPaymentStatus::Canceled),
             'requires_payment_method' => is_array($intent['last_payment_error'] ?? null) ? $this->ofIntent($intent, AccountPaymentStatus::Failed) : null,
             'requires_action' => StripeBankTransfer::instructions($intent) instanceof PaymentInstructions ? $this->ofIntent($intent, AccountPaymentStatus::Pending) : null,
-            default => null,
+            'requires_confirmation' => null,
+            default => throw new UnexpectedValueException("Stripe answered payment intent {$intentId} ".$this->unknownStatus($status).'.'),
         };
     }
 
@@ -343,8 +359,14 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
         $total = $session['amount_total'] ?? null;
         $currency = $session['currency'] ?? null;
 
-        if (! is_string($id) || ($session['mode'] ?? null) !== 'payment' || ! is_int($total) || ! is_string($currency) || $currency === '') {
+        if (($session['mode'] ?? null) !== 'payment') {
             return null;
+        }
+
+        if (! is_string($id) || $id === '' || ! is_int($total) || ! is_string($currency) || $currency === '') {
+            $named = is_string($id) && $id !== '' ? $id : 'without an id';
+
+            throw new UnexpectedValueException("Stripe reported the expired Checkout Session {$named} without an amount and a currency the package can read.");
         }
 
         $amount = StripeAmount::toMoney($total, $currency);
@@ -361,48 +383,73 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
      * that stands paid, a partial and a full refund.
      *
      * @param  array<array-key, mixed>|null  $dispute  the dispute the event carries, as it stands now
-     * @param  mixed  $intentId  the intent a refund or a dispute names, untyped in the SDK's StripeObject
+     * @param  string  $intentId  the intent a refund or a dispute names, read by {@see self::intentNamedBy()}
      */
-    private function ofNamedIntent(mixed $intentId, ?AccountPaymentStatus $status = null, ?string $refund = null, ?array $dispute = null): ?AccountPaymentChanged
+    private function ofNamedIntent(string $intentId, ?AccountPaymentStatus $status = null, ?string $refund = null, ?array $dispute = null): AccountPaymentChanged
     {
-        if (! is_string($intentId) || $intentId === '') {
-            return null;
+        return $this->standingOf($intentId, $this->stripe->paymentIntents->retrieve($intentId, ['expand' => ['latest_charge']])->toArray(), $status, $refund, $dispute);
+    }
+
+    /**
+     * The payment intent an event about a refund or a dispute names. An event that names none the package can read
+     * is refused with the id of its object, so the delivery stays unhandled and comes again, rather than reporting
+     * nothing about money that went back.
+     *
+     * @param  mixed  $objectId  the id of the event's object, untyped in the SDK's StripeObject
+     * @param  mixed  $intent  the intent the object names, untyped in the SDK's StripeObject
+     */
+    private function intentNamedBy(string $type, mixed $objectId, mixed $intent): string
+    {
+        if (is_string($intent) && $intent !== '') {
+            return $intent;
         }
 
-        return $this->standingOf($intentId, $this->stripe->paymentIntents->retrieve($intentId, ['expand' => ['latest_charge']])->toArray(), $status, $refund, $dispute);
+        $object = is_string($objectId) && $objectId !== '' ? $objectId : 'an object without an id';
+
+        throw new UnexpectedValueException("Stripe reported {$type} for {$object} without a payment intent the package can read.");
     }
 
     /**
      * Where a paid intent stands, from the intent read back with its latest charge.
      *
+     * An intent without an amount, or without a latest charge and an amount refunded the package can read, is refused,
+     * rather than read as a payment with nothing gone back. A chargeback that stands with an amount the sum cannot
+     * take, unreadable or in another currency, makes the payment charged back all the same: the bank holds money.
+     *
      * @param  array<array-key, mixed>  $intent
      * @param  array<array-key, mixed>|null  $dispute
      */
-    private function standingOf(string $intentId, array $intent, ?AccountPaymentStatus $status = null, ?string $refund = null, ?array $dispute = null): ?AccountPaymentChanged
+    private function standingOf(string $intentId, array $intent, ?AccountPaymentStatus $status = null, ?string $refund = null, ?array $dispute = null): AccountPaymentChanged
     {
-        $amount = $this->moneyOf($intent);
+        $amount = $this->amountOfThePayment($intentId, $intent);
+        $charge = $intent['latest_charge'] ?? null;
+        $refundedMinor = is_array($charge) ? ($charge['amount_refunded'] ?? null) : null;
 
-        if (! $amount instanceof Money) {
-            return null;
+        if (! is_int($refundedMinor)) {
+            throw new UnexpectedValueException("Stripe answered payment intent {$intentId} without a latest charge and an amount refunded the package can read.");
         }
 
-        $charge = is_array($intent['latest_charge'] ?? null) ? $intent['latest_charge'] : [];
-        $refunded = is_int($charge['amount_refunded'] ?? null)
-            ? StripeAmount::toMoney($charge['amount_refunded'], $amount->currency)
-            : Money::zero($amount->currency);
+        $refunded = StripeAmount::toMoney($refundedMinor, $amount->currency);
         $chargebacks = $this->chargebacksOf($intentId, $dispute);
         $held = Money::zero($amount->currency);
+        $uncounted = false;
 
         foreach ($chargebacks as $chargeback) {
-            if ($chargeback->outcome !== ChargebackOutcome::Reversed && $chargeback->amount->currency === $amount->currency) {
+            if ($chargeback->outcome === ChargebackOutcome::Reversed) {
+                continue;
+            }
+
+            if ($chargeback->amount instanceof Money && $chargeback->amount->currency === $amount->currency) {
                 $held = $held->plus($chargeback->amount);
+            } else {
+                $uncounted = true;
             }
         }
 
         return $this->change(
             $intentId,
             match (true) {
-                $held->isPositive() => AccountPaymentStatus::ChargedBack,
+                $held->isPositive() || $uncounted => AccountPaymentStatus::ChargedBack,
                 $status instanceof AccountPaymentStatus => $status,
                 ! $refunded->isPositive() => AccountPaymentStatus::Paid,
                 $refunded->lessThan($amount) => AccountPaymentStatus::PartiallyRefunded,
@@ -545,14 +592,20 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
      */
     private function chargebackOf(array $values): ?PaymentChargeback
     {
-        $amount = $this->moneyOf($values);
         $id = $values['id'] ?? null;
         $status = $values['status'] ?? null;
 
-        if (! $amount instanceof Money || ! is_string($id) || $id === '' || ! is_string($status) || str_starts_with($status, 'warning_') || $status === 'prevented') {
+        if (is_string($status) && (str_starts_with($status, 'warning_') || $status === 'prevented')) {
             return null;
         }
 
+        if (! is_string($id) || $id === '') {
+            throw new UnexpectedValueException('Stripe reported a dispute without an id the package can read.');
+        }
+
+        // An amount the package cannot read leaves the chargeback without one rather than out of the list, and a status
+        // it cannot read keeps it open: the bank took the money back all the same.
+        $amount = $this->moneyOf($values);
         $created = $values['created'] ?? null;
         $reason = $values['reason'] ?? null;
 
@@ -566,7 +619,7 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
             },
             is_int($created) ? CarbonImmutable::createFromTimestampUTC($created) : null,
             is_string($reason) && $reason !== '' ? $reason : null,
-            fee: StripeDisputeFee::from($values, $amount->currency),
+            fee: $amount instanceof Money ? StripeDisputeFee::from($values, $amount->currency) : null,
         );
     }
 
@@ -614,11 +667,12 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
     /**
      * A movement of a customer's cash balance, with the payment or the refund it names: Stripe names the payment intent
      * of `applied_to_payment` and `unapplied_from_payment`, and the refund of `refunded_from_payment`, under the key of
-     * the type. A movement without its id, type, customer, currency or amounts is no report.
+     * the type. A movement without an id, type, customer, currency, amounts or moment the package can read is refused,
+     * so the delivery stays unhandled and comes again, rather than reporting nothing about money that moved.
      *
      * @param  array<array-key, mixed>  $movement
      */
-    private function ofCashBalanceMovement(array $movement): ?AccountCustomerBalanceChanged
+    private function ofCashBalanceMovement(array $movement): AccountCustomerBalanceChanged
     {
         $id = $movement['id'] ?? null;
         $type = $movement['type'] ?? null;
@@ -628,9 +682,13 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
         $ending = $movement['ending_balance'] ?? null;
         $created = $movement['created'] ?? null;
 
-        if (! is_string($id) || ! is_string($type) || ! is_string($customer) || ! is_string($currency) || $currency === ''
+        if (! is_string($id) || $id === '') {
+            throw new UnexpectedValueException('Stripe reported a customer balance transaction without an id the package can read.');
+        }
+
+        if (! is_string($type) || $type === '' || ! is_string($customer) || $customer === '' || ! is_string($currency) || $currency === ''
             || ! is_int($net) || ! is_int($ending) || ! is_int($created)) {
-            return null;
+            throw new UnexpectedValueException("Stripe reported the customer balance transaction {$id} without a type, a customer, a currency, its amounts and a moment the package can read.");
         }
 
         $details = $movement[$type] ?? null;
@@ -683,12 +741,13 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
 
     /**
      * Where a return of money from a customer's balance to the customer's bank stands, read from the refund the event
-     * carries. A refund without its id, status, amount or currency is no report.
+     * carries. A refund without an id, status, amount or currency the package can read is refused, so the delivery
+     * stays unhandled and comes again, rather than reporting nothing about money on its way back.
      *
      * @param  array<array-key, mixed>  $refund
      * @param  bool  $testmode  whether the event ran in test mode, since a refund carries no mode of its own
      */
-    private function ofBalanceRefund(array $refund, bool $testmode): ?AccountCustomerBalanceRefundChanged
+    private function ofBalanceRefund(array $refund, bool $testmode): AccountCustomerBalanceRefundChanged
     {
         $id = $refund['id'] ?? null;
         $status = $refund['status'] ?? null;
@@ -698,9 +757,13 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
         $reason = $refund['failure_reason'] ?? null;
         $metadata = $refund['metadata'] ?? null;
 
-        if (! is_string($id) || $id === '' || ! is_string($status) || $status === '' || ! is_int($amount)
-            || ! is_string($currency) || $currency === '' || ! is_string($customer)) {
-            return null;
+        if (! is_string($id) || $id === '') {
+            throw new UnexpectedValueException('Stripe reported a return from a customer balance without an id the package can read.');
+        }
+
+        // returnsABalance() has read the customer before this is reached, so the check of it only narrows its type.
+        if (! is_string($status) || $status === '' || ! is_int($amount) || ! is_string($currency) || $currency === '' || ! is_string($customer)) {
+            throw new UnexpectedValueException("Stripe reported the return {$id} from a customer balance without a status, an amount and a currency the package can read.");
         }
 
         $kept = [];
@@ -735,5 +798,28 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
         $currency = $object['currency'] ?? null;
 
         return is_int($amount) && is_string($currency) && $currency !== '' ? StripeAmount::toMoney($amount, $currency) : null;
+    }
+
+    /**
+     * The amount of a payment intent the change reports. An intent without an amount and a currency the package can
+     * read is refused with its id, so the delivery stays unhandled and comes again, rather than reporting nothing
+     * about a payment that moved.
+     *
+     * @param  array<array-key, mixed>  $intent
+     */
+    private function amountOfThePayment(string $intentId, array $intent): Money
+    {
+        return $this->moneyOf($intent)
+            ?? throw new UnexpectedValueException("Stripe answered payment intent {$intentId} without an amount and a currency the package can read.");
+    }
+
+    /**
+     * The end of a message about a status the package does not know, with Stripe's word for it where it names one.
+     *
+     * @param  mixed  $status  the field as the event's object hands it over, read for the message before its type is known
+     */
+    private function unknownStatus(mixed $status): string
+    {
+        return is_string($status) && $status !== '' ? "with the status `{$status}`, which the package does not know" : 'without a status the package can read';
     }
 }

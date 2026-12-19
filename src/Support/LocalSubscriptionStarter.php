@@ -164,11 +164,6 @@ final readonly class LocalSubscriptionStarter implements StartsOverAMandate, Sta
             $returnUrl,
         );
 
-        // Two statements rather than a multi-line ternary inside the array, and the reason is measurable:
-        // pcov attributes the arms of one to a single line, so the `null` arm counted as never executed
-        // whichever way the branch went. A line that cannot be covered by any test is indistinguishable
-        // from one nobody wrote a test for -- and under a 100% floor it is the second reading that gets
-        // acted on, by somebody writing a case that was already there.
         $intentTrialEndsAt = null;
 
         if ($trialEndsAt instanceof DateTimeImmutable) {

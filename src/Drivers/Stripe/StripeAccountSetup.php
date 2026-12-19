@@ -185,6 +185,7 @@ final readonly class StripeAccountSetup
             StripeAccountRight::WebhookEndpointsWrite => $stripe->request('post', '/v1/webhook_endpoints', $probe, []),
             StripeAccountRight::PaymentMethodConfigurationsRead => $stripe->paymentMethodConfigurations->all($probe),
             StripeAccountRight::PaymentMethodDomainsWrite => $stripe->request('post', '/v1/payment_method_domains', $probe, []),
+            StripeAccountRight::CustomersWrite => $stripe->request('post', '/v1/customers', $probe, []),
         };
     }
 

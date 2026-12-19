@@ -216,11 +216,13 @@ final readonly class DirectDebitMandates
             $mandate->makeDefault();
 
             if ($customer !== null && $held === '') {
-                $to->forceFill([$column => $customer])->save();
+                $to->setAttribute($column, $customer);
+                $to->save();
             }
 
             if ($customer !== null && ! $keepsTheCustomer && $previous instanceof Model && $previous->getAttribute($column) === $customer) {
-                $previous->forceFill([$column => null])->save();
+                $previous->setAttribute($column, null);
+                $previous->save();
             }
 
             return $mandate;

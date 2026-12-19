@@ -17,6 +17,9 @@ use Pushery\Billing\Models\Order;
  *
  * A consumer listens to alert whoever keeps the books. Once the cause is fixed, `OrderInvoiceIssuer::issue()` issues
  * the document for the order, and it issues no second one for an order that has one.
+ *
+ * Raised inside a transaction, it reaches its listeners when that transaction commits, the outermost one
+ * included, and a run that rolls back raises nothing. An exception a listener throws is reported.
  */
 final readonly class InvoiceNotIssued implements BillingDomainEvent
 {

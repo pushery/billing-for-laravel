@@ -34,4 +34,6 @@ return [
     'margin_scheme_note_works_of_art' => 'Margin scheme — works of art',
     'margin_scheme_note_collectors_items' => 'Margin scheme — collectors’ items and antiques',
     'self_billed_note' => 'Self-billed invoice: issued by the recipient on behalf of the supplier, by prior agreement.',
+    'late_interest' => 'Interest on the late payment of :amount for the days from :from to :to, at :points percentage points above the base rate',
+    'late_payment_lump_sum' => 'Lump sum for the late payment of :amount',
 ];

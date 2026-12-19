@@ -109,10 +109,6 @@ final class ManageSubscription extends AccountScreen
 
         $trialPolicy = Container::getInstance()->make(TrialPolicy::class);
 
-        // Resolved into a variable rather than written as a ternary inside the array below, and the reason
-        // is measurable rather than stylistic: pcov attributes the arms of a multi-line ternary to a single
-        // line, so one of them counts as never executed however the branch goes. No array in this package
-        // holds a multi-line ternary for that reason.
         $trialDays = null;
 
         if ($trialPolicy->subscriptionTrialEnabled() && ! Subscription::ownerHasHadATrial($this->owner())) {

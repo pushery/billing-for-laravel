@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Support;
 
+use Carbon\CarbonInterface;
 use Illuminate\Container\Container;
+use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Log;
 use Pushery\Billing\Consumer\AnnualTerms;
 use Pushery\Billing\Consumer\CustomerTypes;
@@ -54,9 +57,9 @@ final readonly class ScheduledSwapRunner
      * step so a second run cannot apply it again — a downgrade executed twice would move a customer past
      * the tier they chose.
      */
-    public function runDue(?Carbon $now = null): int
+    public function runDue(?CarbonInterface $now = null): int
     {
-        $now ??= Carbon::now()->utc();
+        $now = $now instanceof CarbonInterface ? Carbon::instance($now) : Carbon::now()->utc();
         $applied = 0;
 
         $this->arrangeAhead($now);
@@ -151,7 +154,7 @@ final readonly class ScheduledSwapRunner
         // provider has either made the change, and the swap finds it made, or let it go.
         $held = 'billing:scheduled-swap-held:'.$this->scheduleKey($subscription);
 
-        if (Cache::has($held)) {
+        if ($this->notes()->has($held)) {
             return false;
         }
 
@@ -162,7 +165,7 @@ final readonly class ScheduledSwapRunner
                 $this->actions->swap($owner, $targetTier, prorate: $prorate, merchant: $merchant, type: $type, interval: $subscription->scheduled_billing_interval);
             }
         } catch (SwapAwaitsPayment $awaiting) {
-            Cache::put($held, true, $awaiting->expiresAt ?? Carbon::now()->addDay());
+            $this->notes()->put($held, true, $awaiting->expiresAt ?? Carbon::now()->addDay());
             $this->log->record('billing.scheduled_swap_awaits_payment', $owner, ['tier' => $targetTier, 'invoice' => $awaiting->invoice], AuditSource::System);
 
             return false;
@@ -187,6 +190,18 @@ final readonly class ScheduledSwapRunner
         $key = $subscription->getKey();
 
         return (is_scalar($key) ? (string) $key : '').':'.$subscription->scheduled_swap_at?->getTimestamp();
+    }
+
+    /**
+     * The store of the notes this runner keeps, the hold of a change that waits for its charge and the day a change
+     * that could not be arranged is tried again: the store `billing.cache.state_store` names, or the default store
+     * where it names none.
+     */
+    private function notes(): Repository
+    {
+        $store = Config::get('billing.cache.state_store');
+
+        return Cache::store(is_string($store) && $store !== '' ? $store : null);
     }
 
     /**
@@ -226,7 +241,7 @@ final readonly class ScheduledSwapRunner
             // lasts, a subscription with a second item for one, is logged once a day and not every hour.
             $attempt = 'billing:scheduled-swap-arrangement:'.$this->scheduleKey($subscription);
 
-            if (Cache::has($attempt)) {
+            if ($this->notes()->has($attempt)) {
                 continue;
             }
 
@@ -243,7 +258,7 @@ final readonly class ScheduledSwapRunner
             }
 
             if (! $arranged) {
-                Cache::put($attempt, true, $now->copy()->addDay());
+                $this->notes()->put($attempt, true, $now->copy()->addDay());
             }
         }
     }

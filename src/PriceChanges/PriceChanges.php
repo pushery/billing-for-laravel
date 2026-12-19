@@ -48,6 +48,26 @@ final readonly class PriceChanges
     }
 
     /**
+     * The day the declared change holds for the subscription from, for the application that prices its own lines and
+     * asks before it charges the new price of a change of its own kind.
+     *
+     * The change's own day for a subscription that began on or after it, the day its announcement named for one that
+     * began before it, and null for one that was never told. Null as well for a subscription on a tier the change does
+     * not reach, and for a key no change that keeps every rule is declared under. A cycle that begins on or after the
+     * day is charged at the new price.
+     */
+    public function holdsFrom(Subscription $subscription, string $change): ?CarbonImmutable
+    {
+        foreach ($this->declared->all() as $declared) {
+            if ($declared->key === $change) {
+                return in_array($subscription->tier_key, $declared->tiers(), true) ? $this->dayFor($declared, $subscription) : null;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * The price the newest change that holds for the subscription by the start of the cycle gives, or `$own` where none
      * does.
      *

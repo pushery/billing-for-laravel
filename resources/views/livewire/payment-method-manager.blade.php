@@ -2,7 +2,7 @@
     <header class="flex flex-wrap items-center justify-between gap-3">
         <h1 class="text-2xl font-semibold">{{ __('billing::account.payment_methods.heading') }}</h1>
         <button type="button" wire:click="addMethod" wire:loading.attr="disabled"
-            class="whitespace-nowrap rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-700 disabled:opacity-50 dark:bg-white dark:text-gray-900">
+            class="whitespace-nowrap rounded-lg bg-gray-900 px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium text-white hover:bg-gray-700 disabled:opacity-50 dark:bg-white dark:text-gray-900">
             {{ __('billing::account.payment_methods.add') }}
         </button>
     </header>
@@ -55,7 +55,7 @@
                 <div class="flex flex-wrap items-center gap-2">
                     @unless ($method->isDefault)
                         <button type="button" wire:click="setDefault('{{ $method->id }}')"
-                            class="whitespace-nowrap rounded-lg bg-gray-200 px-3 py-1.5 text-sm font-medium text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
+                            class="whitespace-nowrap rounded-lg bg-gray-200 px-3 py-1.5 pointer-coarse:min-h-11 text-sm font-medium text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
                             {{ __('billing::account.payment_methods.make_default') }}
                         </button>
                     @endunless
@@ -63,18 +63,18 @@
                     @if ($keepsFallback && ! $method->isDefault)
                         @if ($method->isFallback)
                             <button type="button" wire:click="clearFallback"
-                                class="whitespace-nowrap rounded-lg bg-gray-200 px-3 py-1.5 text-sm font-medium text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
+                                class="whitespace-nowrap rounded-lg bg-gray-200 px-3 py-1.5 pointer-coarse:min-h-11 text-sm font-medium text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
                                 {{ __('billing::account.payment_methods.clear_fallback') }}
                             </button>
                         @else
                             <button type="button" wire:click="setFallback('{{ $method->id }}')"
-                                class="whitespace-nowrap rounded-lg bg-gray-200 px-3 py-1.5 text-sm font-medium text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
+                                class="whitespace-nowrap rounded-lg bg-gray-200 px-3 py-1.5 pointer-coarse:min-h-11 text-sm font-medium text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
                                 {{ __('billing::account.payment_methods.make_fallback') }}
                             </button>
                         @endif
                     @endif
                     <button type="button" wire:click="remove('{{ $method->id }}')"
-                        class="whitespace-nowrap rounded-lg bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-500 dark:bg-red-600 dark:hover:bg-red-500">
+                        class="whitespace-nowrap rounded-lg bg-red-600 px-3 py-1.5 pointer-coarse:min-h-11 text-sm font-medium text-white hover:bg-red-500 dark:bg-red-600 dark:hover:bg-red-500">
                         {{ __('billing::account.payment_methods.remove') }}
                     </button>
                 </div>

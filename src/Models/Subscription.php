@@ -551,7 +551,7 @@ class Subscription extends Model
      * {@see self::advanceCycle()} writes them. The engine reads them on a copy of the row to price the period a run
      * will open before the run comes.
      *
-     * @return array<string, mixed>
+     * @return array{current_period_start: CarbonInterface, current_period_end: CarbonInterface, scheduled_processing_at: CarbonInterface, seat_quantity_since: CarbonInterface, seat_days_accrued: int, tier_adjustment_accrued: int}
      */
     public function nextCycle(BillingInterval $interval): array
     {

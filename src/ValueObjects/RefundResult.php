@@ -7,6 +7,9 @@ namespace Pushery\Billing\ValueObjects;
 /**
  * The outcome of a PaymentRails refund. Provider-neutral so the engine never inspects a raw
  * provider refund object.
+ *
+ * Successful means the provider accepted the refund, not that the money reached the customer. Where that stands is
+ * what {@see RefundState} reads back later.
  */
 final readonly class RefundResult
 {
@@ -57,8 +60,17 @@ final readonly class RefundResult
          * through.
          */
         public ?string $failureCode = null,
-        /** The provider's own words for the refusal, where it gave any. */
+        /**
+         * The provider's own words for the refusal: Stripe's error message, Mollie's `detail` without the status
+         * and title its SDK puts in front. Null where the provider gave none.
+         */
         public ?string $failureMessage = null,
+        /**
+         * Whether the provider accepted the request with an answer that named no refund the package could read. The
+         * refund then counts as successful, because a refund reported as failed would invite a second one, and its
+         * reference is empty: the application reads it back under its idempotency key.
+         */
+        public bool $unreadable = false,
     ) {}
 
     public function failed(): bool

@@ -62,6 +62,15 @@ final class WebhookEffectLedger
         return true;
     }
 
+    /**
+     * Whether the run of $effect for $reference is handled already. Read without a lock, so a run handled after this
+     * read is still met by the claim.
+     */
+    public function isHandled(string $provider, string $reference, string $effect): bool
+    {
+        return $this->runOf($provider, $reference, $effect)->where('status', WebhookEventState::Handled->value)->exists();
+    }
+
     /** Mark the claimed run done. Called inside the same transaction as the effect, never before it. */
     public function markHandled(string $provider, string $reference, string $effect): void
     {

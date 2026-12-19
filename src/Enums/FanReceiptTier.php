@@ -32,7 +32,7 @@ enum FanReceiptTier: string
     /**
      * Whether a document of this tier splits the tax out, or states it in one sum with the gross.
      *
-     * Only a full invoice itemises. The two shorter tiers deliberately name nobody, and a split net/tax block
+     * Only a full invoice itemizes. The two shorter tiers deliberately name nobody, and a split net/tax block
      * on an anonymous document reads as an invoice with its recipient missing — which sends a reader looking
      * for something that was never supposed to be there.
      */

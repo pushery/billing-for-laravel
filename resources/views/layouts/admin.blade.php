@@ -12,7 +12,7 @@
 <body class="min-h-screen bg-gray-50 text-gray-900 antialiased dark:bg-gray-950 dark:text-gray-100">
     {{-- Skip link: a keyboard or screen-reader user jumps straight past the header to the content. --}}
     <a href="#main-content"
-        class="sr-only rounded-lg bg-white px-4 py-2 text-sm font-medium shadow focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:outline-none focus:ring-2 focus:ring-gray-900 dark:bg-gray-900 dark:focus:ring-gray-100">
+        class="sr-only rounded-lg bg-white text-sm font-medium shadow focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:px-4 focus:py-2 focus:outline-none focus:ring-2 focus:ring-gray-900 dark:bg-gray-900 dark:focus:ring-gray-100">
         {{ __('billing::account.skip_to_content') }}
     </a>
 

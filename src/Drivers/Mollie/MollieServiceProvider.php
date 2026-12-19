@@ -68,6 +68,7 @@ use Pushery\Billing\Dunning\ConfigDunningLadder;
 use Pushery\Billing\Dunning\DefaultInterest;
 use Pushery\Billing\Dunning\LocalLateFees;
 use Pushery\Billing\Events\ChargebackReceived;
+use Pushery\Billing\Events\ChargebackReversed;
 use Pushery\Billing\Events\MandateEstablished;
 use Pushery\Billing\Events\MandateRevoked;
 use Pushery\Billing\Events\PaymentFailed;
@@ -110,6 +111,7 @@ use Pushery\Billing\Webhooks\AccountWebhooks;
 use Pushery\Billing\Webhooks\Effects\FailCycleOnPayment;
 use Pushery\Billing\Webhooks\Effects\InvalidateRevokedMandate;
 use Pushery\Billing\Webhooks\Effects\ReopenCycleOnChargeback;
+use Pushery\Billing\Webhooks\Effects\RestoreCycleOnChargebackReversal;
 use Pushery\Billing\Webhooks\Effects\SettleCycleOnPayment;
 use Pushery\Billing\Webhooks\Effects\StartSubscriptionOnMandate;
 use Pushery\Billing\Webhooks\WebhookEffectRegistry;
@@ -326,6 +328,9 @@ final class MollieServiceProvider extends ServiceProvider
             // A payment the payer takes back opens its cycle again: the dunning collects it, or, where its period is
             // over, a charge of its own does.
             $registry->on(ChargebackReceived::class, ReopenCycleOnChargeback::class);
+            // A chargeback the bank reverses takes that back: the cycle stands paid by its payment again, and a period the
+            // dunning collected a second time in between has its second payment refunded.
+            $registry->on(ChargebackReversed::class, RestoreCycleOnChargebackReversal::class);
             // A direct debit returned for a reason that ends the mandate takes the mandate out of the table the cycle
             // charges from, so the dunning does not draw on it again.
             $this->app->bind(InvalidateRevokedMandate::class, static fn (Container $app): InvalidateRevokedMandate => new InvalidateRevokedMandate('mollie', $app->make(CustomerDirectory::class), $app->make(MandateNotifier::class), $app->make(BillingEventLog::class)));

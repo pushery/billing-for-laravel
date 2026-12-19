@@ -186,7 +186,7 @@ final readonly class SyncPlanFromSubscription
                 ], AuditSource::Webhook);
             }
 
-            $owner->forceFill([$column => $zero]);
+            $owner->setAttribute($column, $zero);
             $pulled = $owner->isDirty();
             $owner->save();
 
@@ -207,7 +207,7 @@ final readonly class SyncPlanFromSubscription
                 ], AuditSource::Webhook);
             }
 
-            $owner->forceFill([$column => $subscription->tier_key]);
+            $owner->setAttribute($column, $subscription->tier_key);
             $granted = $owner->isDirty();
             $owner->save();
 

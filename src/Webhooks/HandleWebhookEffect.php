@@ -13,6 +13,7 @@ use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Config;
 use Pushery\Billing\Contracts\DedupesOnReference;
+use Pushery\Billing\Contracts\PreparesBeforeTheRun;
 use Pushery\Billing\Contracts\WebhookEffectMiddleware;
 use Pushery\Billing\Events\BillingDomainEvent;
 use Pushery\Billing\Support\BillingConnection;
@@ -43,6 +44,9 @@ use Throwable;
  *     transactions are savepoints, so a call made there holds the run open, and a rollback after it keeps
  *     what the provider did while the package forgets it. Such a call goes to a job queued after commit,
  *     or to `DB::afterCommit()`.
+ *   - An effect that has to ask before it can decide implements PreparesBeforeTheRun. Its prepare() is asked
+ *     before the transaction opens, and its run gets the answer as the second argument. A run that is handled
+ *     already asks nothing, and an exception from prepare() fails the run like one from the effect.
  *
  * The dedup key is chosen by the effect (see DedupesOnReference), defaulting to the provider's event id inside
  * the account the delivery came from (see WebhookEffectLedger::referenceFor()).
@@ -155,13 +159,24 @@ final class HandleWebhookEffect implements ShouldBeEncrypted, ShouldQueueAfterCo
             ? $effect->dedupReference($this->event)
             : $runs->referenceFor($this->provider, $this->eventId, $this->accountReference, $this->effectClass, $this->deliveryId);
 
+        if ($effect instanceof PreparesBeforeTheRun && $runs->isHandled($this->provider, $reference, $this->effectClass)) {
+            return; // done already, so nothing is asked for it
+        }
+
         try {
-            BillingConnection::connection()->transaction(function () use ($runs, $effect, $reference): void {
+            // Asked before the transaction opens, so a call to a provider or another service holds no connection.
+            $prepared = $effect instanceof PreparesBeforeTheRun ? $effect->prepare($this->event) : null;
+
+            BillingConnection::connection()->transaction(function () use ($runs, $effect, $reference, $prepared): void {
                 if (! $runs->claim($this->provider, $reference, $this->effectClass, $this->deliveryId)) {
                     return; // another delivery (or an earlier run) already did this effect's work
                 }
 
-                $effect($this->event);
+                if ($effect instanceof PreparesBeforeTheRun) {
+                    $effect($this->event, $prepared);
+                } else {
+                    $effect($this->event);
+                }
 
                 $runs->markHandled($this->provider, $reference, $this->effectClass);
             });

@@ -37,4 +37,14 @@ final class CardOnFileColumns
     {
         return ['pm_type' => $method instanceof PaymentMethod ? $method->brand ?? $method->type : null, 'pm_last_four' => $method?->last4];
     }
+
+    /**
+     * Writes the two columns for a method onto the owner, as `of()` gives them, and leaves saving to the caller.
+     */
+    public static function write(Model $owner, ?PaymentMethod $method): void
+    {
+        foreach (self::of($method) as $column => $value) {
+            $owner->setAttribute($column, $value);
+        }
+    }
 }

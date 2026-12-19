@@ -84,7 +84,7 @@
                     @if ($dimension->isOver() || $dimension->isWarning())
                         @php($remedy = $dimension->policy->overRemedy())
                         <a href="{{ $remedy === 'upgrade' ? route('billing.account.plan') : route('billing.account.plan').'#addons' }}"
-                            class="mt-3 inline-flex rounded-lg px-3 py-1.5 text-sm font-medium bg-gray-200 text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
+                            class="mt-3 inline-flex items-center rounded-lg px-3 py-1.5 pointer-coarse:min-h-11 text-sm font-medium bg-gray-200 text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
                             {{ $remedy === 'upgrade' ? __('billing::account.usage.cta_upgrade') : __('billing::account.usage.cta_topup') }}
                         </a>
                     @endif

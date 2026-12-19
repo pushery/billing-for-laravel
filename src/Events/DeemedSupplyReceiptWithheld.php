@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Events;
 
+use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Queue\SerializesModels;
 use Pushery\Billing\Enums\DeemedSupplyOfGoods;
@@ -20,8 +21,11 @@ use Pushery\Billing\Enums\DeemedSupplyOfGoods;
  *
  * The money has moved. A consumer listens to have somebody look at the sale: refund it, or document by hand what
  * really happened. Nothing in the package retries it.
+ *
+ * Raised inside a transaction, it reaches its listeners when that transaction commits, the outermost one
+ * included: a listener reads what has been written, and a run that rolls back raises nothing.
  */
-final readonly class DeemedSupplyReceiptWithheld implements BillingDomainEvent
+final readonly class DeemedSupplyReceiptWithheld implements BillingDomainEvent, ShouldDispatchAfterCommit
 {
     use SerializesModels;
 

@@ -56,7 +56,8 @@ final readonly class Trials
         }
 
         $endsAt = CarbonImmutable::createFromInterface($policyEnd);
-        $owner->forceFill(['trial_ends_at' => $endsAt])->save();
+        $owner->setAttribute('trial_ends_at', $endsAt);
+        $owner->save();
 
         return $endsAt;
     }

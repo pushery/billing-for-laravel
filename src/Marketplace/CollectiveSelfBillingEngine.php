@@ -88,8 +88,8 @@ final readonly class CollectiveSelfBillingEngine
             // rendered across the year, and a run that grouped by supply date would settle the same turnover
             // in a month the buyer's side already taxed elsewhere.
             //
-            // Refused rather than quietly moved. Assigning it here would make this engine a second place the
-            // periodisation is decided, and the caller's grouping would silently stop mattering.
+            // Refused rather than moved. Assigning it here would make this engine a second place the
+            // periodization is decided, and the caller's grouping would silently stop mattering.
             if ($transaction->countedOn()->format('Y-m') !== $period) {
                 throw SettlementTransactionOutsidePeriod::make($period, $transaction->countedOn()->format('Y-m'));
             }

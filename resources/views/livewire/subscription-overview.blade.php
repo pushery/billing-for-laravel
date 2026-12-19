@@ -76,7 +76,7 @@
                     {{ trans_choice($trial->messageKey, $trial->daysLeft, ['days' => $trial->daysLeft]) }}
                 </p>
                 <a href="{{ route($trial->ctaRoute) }}"
-                    class="rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-700 dark:bg-white dark:text-gray-900">
+                    class="inline-flex items-center rounded-lg bg-gray-900 px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium text-white hover:bg-gray-700 dark:bg-white dark:text-gray-900">
                     {{ __($trial->ctaKey) }}
                 </a>
             </div>
@@ -93,7 +93,7 @@
                              the distance from the edge the text keeps from the other one, in every engine. --}}
                         <span class="relative flex">
                             <select id="cancel-reason" wire:model.live="cancelReason"
-                                class="w-full appearance-none rounded-lg border border-gray-300 bg-white py-2 pl-3 pr-10 text-base sm:text-sm dark:border-gray-700 dark:bg-gray-900">
+                                class="w-full appearance-none rounded-lg border border-gray-300 bg-white py-2 pointer-coarse:min-h-11 pl-3 pr-10 text-base sm:text-sm dark:border-gray-700 dark:bg-gray-900">
                                 <option value="">{{ __('billing::account.cancel_survey.no_reason') }}</option>
                                 @foreach (\Pushery\Billing\Enums\CancellationReason::cases() as $reason)
                                     <option value="{{ $reason->value }}">{{ __('billing::account.cancel_survey.reason.'.$reason->value) }}</option>
@@ -134,25 +134,25 @@
 
                         <div class="mt-3 flex gap-2">
                             <button type="button" wire:click="cancel" wire:loading.attr="disabled"
-                                class="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-50 dark:bg-red-600 dark:hover:bg-red-500">
+                                class="rounded-lg bg-red-600 px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-50 dark:bg-red-600 dark:hover:bg-red-500">
                                 {{ __('billing::account.subscription.cancel_confirm') }}
                             </button>
 
                             <button type="button" wire:click="abortCancel" wire:loading.attr="disabled"
-                                class="rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50 bg-gray-200 text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
+                                class="rounded-lg px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium disabled:opacity-50 bg-gray-200 text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
                                 {{ __('billing::account.subscription.cancel_abort') }}
                             </button>
                         </div>
                     </div>
                 @else
                     <button type="button" wire:click="cancel" wire:loading.attr="disabled"
-                        class="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-50 dark:bg-red-600 dark:hover:bg-red-500">
+                        class="rounded-lg bg-red-600 px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-50 dark:bg-red-600 dark:hover:bg-red-500">
                         {{ __('billing::account.subscription.cancel') }}
                     </button>
                 @endif
             @elseif ($state === \Pushery\Billing\Enums\SubscriptionState::Grace && $resumable)
                 <button type="button" wire:click="resume" wire:loading.attr="disabled"
-                    class="rounded-lg bg-green-700 px-4 py-2 text-sm font-medium text-white hover:bg-green-800 disabled:opacity-50">
+                    class="rounded-lg bg-green-700 px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium text-white hover:bg-green-800 disabled:opacity-50">
                     {{ __('billing::account.subscription.resume') }}
                 </button>
             @elseif (in_array($state, [
@@ -161,14 +161,14 @@
                 \Pushery\Billing\Enums\SubscriptionState::Ended,
             ], true) || ($state === \Pushery\Billing\Enums\SubscriptionState::Grace && $subscribesAnew))
                 <a href="{{ route('billing.account.plan') }}"
-                    class="rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-700 dark:bg-white dark:text-gray-900">
+                    class="inline-flex items-center rounded-lg bg-gray-900 px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium text-white hover:bg-gray-700 dark:bg-white dark:text-gray-900">
                     {{ __('billing::account.banner.cta.upgrade') }}
                 </a>
             @endif
 
             @if ($supportsHostedPortal && \Illuminate\Support\Facades\Route::has('billing.account.portal'))
                 <a href="{{ route('billing.account.portal') }}"
-                    class="inline-flex self-start rounded-lg px-4 py-2 text-sm font-medium bg-gray-200 text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
+                    class="inline-flex items-center self-start rounded-lg px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium bg-gray-200 text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
                     {{ __('billing::account.subscription.portal') }}
                 </a>
             @endif

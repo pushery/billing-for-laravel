@@ -74,8 +74,9 @@ final readonly class MollieChargebackEvents
      * What the chargebacks still standing took back, in the payment's currency.
      *
      * An entry in another currency cannot be added to the rest, and is left out rather than converted. One
-     * whose amount cannot be read is left out as well, and without a warning of its own: {@see self::from()}
-     * names it, and the mapper reads both off one list, so a second line would report one entry twice.
+     * whose amount cannot be read is left out of the sum as well, and without a warning of its own: {@see self::from()}
+     * names it, and the mapper reads both off one list, so a second line would report one entry twice. Such an entry
+     * still stands, and {@see self::standsUncounted()} says so.
      *
      * @param  iterable<mixed>  $chargebacks
      */
@@ -93,10 +94,29 @@ final readonly class MollieChargebackEvents
     }
 
     /**
+     * Whether a chargeback still stands that {@see self::standing()} could not add up: one whose amount cannot be
+     * read, or one in another currency than the payment's.
+     *
+     * The bank took money back all the same, so a payment with such a chargeback is not paid, whatever the sum says.
+     *
+     * @param  iterable<mixed>  $chargebacks
+     */
+    public static function standsUncounted(iterable $chargebacks, string $currency): bool
+    {
+        foreach (self::standingWithAmounts($chargebacks) as [, $amount]) {
+            if (! $amount instanceof Money || $amount->currency !== $currency) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Every chargeback of the payment as an account's event reports it, a reversed one included, in Mollie's order.
      *
-     * An entry whose amount cannot be read is left out and named in a warning, the way {@see self::from()} names one:
-     * an account's event reports it nowhere else.
+     * An entry whose amount cannot be read is listed with no amount, rather than left out: an account's event reports
+     * it nowhere else, and a chargeback left out of the list is money gone that nobody can find.
      *
      * @param  iterable<mixed>  $chargebacks
      * @return list<PaymentChargeback>
@@ -111,14 +131,9 @@ final readonly class MollieChargebackEvents
             }
 
             try {
-                $amount = MollieAmount::fromResource($chargeback->amount);
+                $amount = MollieAmount::fromResource($chargeback->amount ?? null);
             } catch (Throwable) {
-                Log::warning('billing: Mollie reported a chargeback amount this package cannot read, so it was left out', [
-                    'chargeback' => MollieValue::id($chargeback->id ?? null),
-                    'amount' => $chargeback->amount ?? null,
-                ]);
-
-                continue;
+                $amount = null;
             }
 
             $reason = $chargeback->reason;

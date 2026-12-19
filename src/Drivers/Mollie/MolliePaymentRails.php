@@ -6,7 +6,6 @@ namespace Pushery\Billing\Drivers\Mollie;
 
 use DateTimeInterface;
 use InvalidArgumentException;
-use Mollie\Api\Exceptions\ApiException;
 use Mollie\Api\Exceptions\RequestException;
 use Mollie\Api\Http\Data\Date;
 use Mollie\Api\Http\Request;
@@ -54,6 +53,7 @@ use Pushery\Billing\ValueObjects\RefundResult;
 use Pushery\Billing\ValueObjects\RefundState;
 use Pushery\Billing\ValueObjects\SepaCreditor;
 use Pushery\Billing\ValueObjects\TokenizedMethod;
+use Throwable;
 use UnexpectedValueException;
 
 /**
@@ -379,7 +379,7 @@ final readonly class MolliePaymentRails implements CancelsPayments, CapturesPaym
                 reference: '',
                 amount: $amount,
                 failureCode: (string) $status,
-                failureMessage: $refusal instanceof ApiException ? $refusal->getPlainMessage() : $refusal->getMessage(),
+                failureMessage: MollieValue::detail($refusal),
             );
         }
 
@@ -392,10 +392,13 @@ final readonly class MolliePaymentRails implements CancelsPayments, CapturesPaym
             );
         }
 
+        // Accepted is successful, as a refund reported as failed would invite a second one. An answer that names no
+        // refund says so, so the application can read the refund back under its key instead of trusting an empty one.
         return new RefundResult(
             successful: true,
             reference: $refund instanceof Refund ? MollieValue::id($refund->id) : '',
             amount: $amount,
+            unreadable: ! $refund instanceof Refund,
         );
     }
 
@@ -424,7 +427,7 @@ final readonly class MolliePaymentRails implements CancelsPayments, CapturesPaym
                 paymentReference: $paymentReference,
                 canceled: false,
                 failureCode: (string) $status,
-                failureMessage: $refusal instanceof ApiException ? $refusal->getPlainMessage() : $refusal->getMessage(),
+                failureMessage: MollieValue::detail($refusal),
             );
         }
 
@@ -469,7 +472,7 @@ final readonly class MolliePaymentRails implements CancelsPayments, CapturesPaym
                 reference: '',
                 amount: $amount,
                 failureCode: (string) $status,
-                failureMessage: $refusal instanceof ApiException ? $refusal->getPlainMessage() : $refusal->getMessage(),
+                failureMessage: MollieValue::detail($refusal),
             );
         }
 
@@ -482,6 +485,7 @@ final readonly class MolliePaymentRails implements CancelsPayments, CapturesPaym
             amount: $capture instanceof Capture && isset($capture->amount) ? MollieAmount::fromResource($capture->amount) : $amount,
             status: $status,
             failureCode: $status === 'failed' ? $status : null,
+            unreadable: ! $capture instanceof Capture,
         );
     }
 
@@ -507,7 +511,7 @@ final readonly class MolliePaymentRails implements CancelsPayments, CapturesPaym
                 paymentReference: $paymentReference,
                 canceled: false,
                 failureCode: (string) $status,
-                failureMessage: $refusal instanceof ApiException ? $refusal->getPlainMessage() : $refusal->getMessage(),
+                failureMessage: MollieValue::detail($refusal),
             );
         }
 
@@ -605,22 +609,27 @@ final readonly class MolliePaymentRails implements CancelsPayments, CapturesPaym
      * One refund in the words every provider shares, with the key {@see self::refund()} stored in its metadata and the
      * moment Mollie names for it.
      *
-     * `queued`, `pending` and `processing` all read as pending, and so does a status Mollie adds later: a refund
-     * that may still pay out is not one to make a second time.
+     * `queued`, `pending` and `processing` read as pending. A status Mollie adds later reads as unknown, with Mollie's
+     * word beside it, and stands, so a refund that may still pay out is not made a second time. An amount that cannot be
+     * read is null, so the refund stays in the list instead of ending the reading of every refund beside it.
      */
     private function stateOf(Refund $refund): RefundState
     {
+        $status = MollieValue::of($refund->status);
+
         return new RefundState(
             reference: MollieValue::id($refund->id),
             key: $this->keyIn($refund->metadata),
-            status: match (MollieValue::of($refund->status)) {
+            status: match ($status) {
+                'queued', 'pending', 'processing' => RefundStatus::Pending,
                 'refunded' => RefundStatus::Refunded,
                 'failed' => RefundStatus::Failed,
                 'canceled' => RefundStatus::Canceled,
-                default => RefundStatus::Pending,
+                default => RefundStatus::Unknown,
             },
-            amount: MollieAmount::fromResource($refund->amount),
+            amount: $this->amountOf($refund->amount ?? null),
             madeAt: MollieValue::moment($refund->createdAt),
+            providerStatus: $status,
         );
     }
 
@@ -628,22 +637,40 @@ final readonly class MolliePaymentRails implements CancelsPayments, CapturesPaym
      * One capture in the words every provider shares, with the key {@see self::capture()} stored in its metadata and
      * the moment Mollie names for it.
      *
-     * A status Mollie adds later reads as pending, as a refund's does: a capture that may still move the money is not
-     * one to make a second time.
+     * A status Mollie adds later reads as unknown, as a refund's does, and stands, so a capture that may still move the
+     * money is not made a second time. An amount that cannot be read is null, as a refund's is.
      */
     private function captureStateOf(Capture $capture): CaptureState
     {
+        $status = MollieValue::of($capture->status);
+
         return new CaptureState(
             reference: MollieValue::id($capture->id),
             key: $this->keyIn($capture->metadata),
-            status: match (MollieValue::of($capture->status)) {
+            status: match ($status) {
+                'pending' => CaptureStatus::Pending,
                 'succeeded' => CaptureStatus::Succeeded,
                 'failed' => CaptureStatus::Failed,
-                default => CaptureStatus::Pending,
+                default => CaptureStatus::Unknown,
             },
-            amount: MollieAmount::fromResource($capture->amount),
+            amount: $this->amountOf($capture->amount ?? null),
             madeAt: MollieValue::moment($capture->createdAt),
+            providerStatus: $status,
         );
+    }
+
+    /**
+     * The amount of a refund or a capture as Mollie states it, or null where it cannot be read.
+     *
+     * @param  mixed  $amount  the resource's amount, an object on version 4 of the SDK and decoded JSON on version 3
+     */
+    private function amountOf(mixed $amount): ?Money
+    {
+        try {
+            return MollieAmount::fromResource($amount);
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     /**

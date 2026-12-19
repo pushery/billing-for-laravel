@@ -8,7 +8,7 @@ use Pushery\Billing\Support\EnvSwitch;
 // Billing ≠ licensing. This file is billing — your end customers' subscriptions, invoices and payments.
 // The separate config/license.php is licensing — the tiers/entitlements that govern what an owner may do in
 // the app. They are orthogonal on purpose: neither ever blocks a public/marketing surface, and billing code
-// never reads config('license.*') (an arch guard enforces that) — the single sanctioned bridge is the
+// never reads config('license.*') — the single sanctioned bridge is the
 // License contract's ConfigLicense binding. Keep pricing here; keep entitlements in license.php.
 
 return [
@@ -51,8 +51,8 @@ return [
     |--------------------------------------------------------------------------
     |
     | The payment driver used when none is named. Drivers register themselves
-    | with the BillingManager (the Stripe driver ships today; other drivers
-    | register on the same contracts).
+    | with the BillingManager (the Stripe, Mollie and Shopify drivers ship with
+    | the package; other drivers register on the same contracts).
     |
     */
 
@@ -71,7 +71,7 @@ return [
     |
     | Leave it null to use the version the package was tested against. Override it
     | only deliberately, and re-run the live-Stripe suite against the new version
-    | first — a mismatch is how a real billing event quietly stops firing.
+    | first — a mismatch is how a real billing event stops firing.
     |
     */
 
@@ -316,7 +316,8 @@ return [
     |
     | promotion_codes turns on Stripe's promotion-code field at checkout (on by
     | default). portal_return_url is where the hosted billing portal returns the
-    | customer; it falls back to success_url, then the subscription screen.
+    | customer; it falls back to the subscription screen, never to success_url,
+    | which expects a purchase that has just completed.
     |
     */
 
@@ -546,6 +547,28 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Store of the scheduled-change notes
+    |--------------------------------------------------------------------------
+    |
+    | The cache store billing:run keeps two notes in. One holds back a scheduled
+    | plan change the provider keeps until its charge is paid, so the hourly run
+    | does not try it again, and raise another charge for it, before the hold
+    | runs out. The other spaces the retries of a change that could not be
+    | arranged at the provider ahead of time to one a day.
+    |
+    | Null keeps both on the default store, where a cache:clear or an
+    | optimize:clear in a deploy empties them with everything else. To keep them
+    | through that, name a store that shares no table, Redis database or
+    | directory with the default store. PruneExpiredCacheKeys prunes it as well.
+    |
+    */
+
+    'cache' => [
+        'state_store' => env('BILLING_STATE_STORE'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Order-item preprocessors
     |--------------------------------------------------------------------------
     |
@@ -720,6 +743,13 @@ return [
     | gets the full notice from the day it was told, and one billed yearly keeps
     | its price to its next renewal. The package bills the new price itself
     | where Mollie is the driver.
+    |
+    | A price the application puts on lines it prices itself changes under a
+    | kind of the application's own, whose notice notice_months sets under the
+    | kind's name. Such a change names the tiers it reaches instead of prices:
+    | 'kind' => 'storefront', 'tiers' => ['pro']. The package announces it and
+    | records the day it holds from for each subscription, and bills no price
+    | for it: the application reads that day with PriceChanges::holdsFrom().
     |
     |   'changes' => [
     |       'pro-2027' => [
@@ -998,7 +1028,7 @@ return [
     |
     | Optional, and absent means unclassified rather than a default -- a guessed
     | archetype is a guessed tax treatment and a guessed withdrawal right, and both
-    | are wrong quietly. With no consumer-rights profile set, nothing reads it. A
+    | raise no error when wrong. With no consumer-rights profile set, nothing reads it. A
     | value that is not one of the archetypes is refused rather than resolved to
     | null, because a typo is not the same thing as "nobody classified this".
     |
@@ -1068,9 +1098,17 @@ return [
     | 5 points for a consumer, from the 31st day after the payment fell due
     | (`after_days` 30). The base rate of § 247 BGB moves on 1 January and
     | 1 July, and the application keeps `base_rates` current: `Y-m-d` mapped to
-    | the rate in percent, each holding from its date until the next one. A day
-    | before the first date earns nothing. An application that takes the rate
-    | from elsewhere binds Pushery\Billing\Contracts\BaseInterestRates.
+    | the rate in percent, each holding from its date until the next one, and
+    | at most to the end of its half-year, 30 June or 31 December. A day before
+    | the first date earns nothing, and so does a day past the half-year of the
+    | newest date before it. An application that takes the rate from elsewhere
+    | binds Pushery\Billing\Contracts\BaseInterestRates.
+    |
+    | A business that pays a cycle late also owes the lump sum `lump_sum`
+    | names, in minor units with its currency, opened once for the cycle as an
+    | order of its own beside the interest: § 288 (5) BGB gives a creditor 40
+    | euros, `['amount' => 4000, 'currency' => 'EUR']`. Null opens none, and an
+    | owner who is no business never owes one.
     |
     */
 
@@ -1078,6 +1116,7 @@ return [
         'after_days' => null,
         'surcharge' => ['business' => 9, 'consumer' => 5],
         'base_rates' => [],
+        'lump_sum' => null,
     ],
 
     /*
@@ -1241,7 +1280,7 @@ return [
     |--------------------------------------------------------------------------
     |
     | For a mode where an external merchant of record owns billing (an app store's
-    | subscription management, an external Lane/Fuel portal), set this to that
+    | subscription management, a portal of the platform's own), set this to that
     | portal's URL. The account hub then links out to it for billing management
     | instead of offering in-app checkout it is not the merchant of record for.
     | The value is scheme-restricted (only absolute http/https with a host passes,
@@ -1392,7 +1431,7 @@ return [
     | This is a sibling key, deliberately. "tax" above is a scalar that selects
     | the calculator; turning it into an array to hold sub-keys would make it
     | match no mode, and an unresolvable mode is refused at boot — so the whole
-    | application would stop rather than quietly charge nothing. Keeping the new
+    | application would stop rather than charge nothing. Keeping the new
     | shape next to it leaves the old key's type and value range untouched.
     |
     | Rates are basis points (1900 = 19%), like every other rate in this package.
@@ -1530,7 +1569,7 @@ return [
     | A jurisdiction the package does not ship is supplied by binding your own
     | Pushery\Billing\Contracts\JurisdictionProfile in the container, which wins
     | over this name. A name that is neither shipped nor bound is refused at boot
-    | — a typo here must never produce a checklist that quietly skips everything.
+    | — a typo here must never produce a checklist that skips everything.
     |
     */
 
@@ -1846,7 +1885,7 @@ return [
     | counter is still anonymous, so the document is a payment record.
     |
     | 25000 is the German small-amount limit of 250 euros (§ 33 UStDV). A
-    | seller whose counter stands in a country with another limit sets that
+    | seller whose counter is in a country with another limit sets that
     | country's figure here.
     |
     */
@@ -1907,8 +1946,8 @@ return [
     // retrospectively unlawful across every one of those documents at once.
     //
     // 'original_period' is only safe because the other half of this default also holds: a crossing that has
-    // already happened is final. `SmallBusinessAutoFlip` only ever flips forward, and a test pins the two
-    // figures disagreeing on purpose — the year reads clean while the breach keeps its date. Setting this
+    // already happened is final. `SmallBusinessAutoFlip` only ever flips forward, so the two figures
+    // disagree on purpose — the year reads clean while the breach keeps its date. Setting this
     // back to 'reversal_period' is supported and changes only which window a reversal reduces; what must
     // never happen is the clean year without the finality rule.
     //
@@ -1951,8 +1990,8 @@ return [
         // anywhere and every figure internally consistent.
         //
         // It gates the reporting basis alone. The section 19 threshold counter is a different question on a
-        // different basis — whether a creator is still a small business — and it keeps running, which a
-        // test asserts by switching this off and reading that one.
+        // different basis — whether a creator is still a small business — and it keeps running while this
+        // is off.
         'dac7' => [
             'enabled' => EnvSwitch::read(env('BILLING_TAX_COUNTER_DAC7_ENABLED'), true, 'BILLING_TAX_COUNTER_DAC7_ENABLED'),
         ],
@@ -2364,7 +2403,7 @@ return [
         // they agree, and only as the ISO 3166-2 suffix -- never a postcode, a city or a coordinate.
         //
         // Turn it off where your reading of data minimization differs. The rest of the evidence is
-        // untouched, and a state counter then runs honestly on `unknown` rather than quietly on a guess.
+        // untouched, and a state counter then runs on `unknown` rather than on a guess.
         'collect_subdivision' => EnvSwitch::read(env('BILLING_TAX_EVIDENCE_SUBDIVISION'), true, 'BILLING_TAX_EVIDENCE_SUBDIVISION'),
 
         // Which countries' subdivisions are worth recording at all.
@@ -2395,8 +2434,8 @@ return [
     // guarantee about behavior rather than an absence of code.
     //
     // Naming — worth reading once. The key is not `billing.entitlements.enabled`, because entitlements are not
-    // this package's: this file's header says "keep entitlements in license.php", and an arch guard enforces
-    // that billing never reads `config('license.*')`. So the key is named after what it actually gates. A key
+    // this package's: this file's header says "keep entitlements in license.php", and billing never reads
+    // `config('license.*')`. So the key is named after what it actually gates. A key
     // that re-imported the word would guarantee that somebody eventually reads a tier check as proof of
     // ownership, which is the one confusion the whole separation exists to prevent.
     'content_ownership' => [
@@ -2565,8 +2604,8 @@ return [
         | A merchant who owes the platform money — a clawback that could not take
         | it back from the provider. Offsetting the debt against their next
         | settlement is the default; switching it off is a commercial choice, not
-        | a technical one, and the debt then stands as a claim to pursue rather
-        | than quietly disappearing.
+        | a technical one, and the debt then remains a claim to pursue rather
+        | than disappearing.
         |
         | "claim_after_days" is how long a debt may sit untouched before it counts
         | as a receivable to chase. How long a platform waits is its own terms —
@@ -2893,14 +2932,6 @@ return [
         // anti-injection stance would otherwise lapse.
         'tips' => [
             'enabled' => EnvSwitch::read(env('BILLING_MARKETPLACE_TIPS'), false, 'BILLING_MARKETPLACE_TIPS'),
-            // One line on purpose -- do not wrap this ternary.
-            // A `: null` sitting alone on its own line is unreachable coverage, not a missing test.
-            // PHP emits no opcode for a constant-null false branch, so pcov never reports that line,
-            // while PHPUnit's static analyzer counts it as executable. The result is a line that
-            // reads 0 % forever and cannot be covered by any test that could ever be written --
-            // measured directly: `: null` is absent from pcov's line map entirely, where `: 7` and
-            // `: strlen('abc')` in the same position are both counted. Wrapped, this single line
-            // takes the whole package below its 100 % floor and no test can lift it back.
             'commission_bps' => is_numeric($marketplaceTipsCommissionBps = env('BILLING_MARKETPLACE_TIPS_COMMISSION_BPS')) && (int) $marketplaceTipsCommissionBps >= 0 ? (int) $marketplaceTipsCommissionBps : null,
 
             // What the tip line is called on the buyer's hosted checkout page — the one string this
@@ -2916,7 +2947,6 @@ return [
             // amount below X is not worth a transaction has said something the provider's fee makes true of
             // both entries. Set it to allow a voluntary payment lower than a purchase -- or to 0 to carry no
             // floor on tips at all, which is a different answer from saying nothing.
-            // One line on purpose -- do not wrap this ternary. See the note above `commission_bps`.
             'minimum_minor' => is_numeric($marketplaceTipsMinimumMinor = env('BILLING_MARKETPLACE_TIPS_MINIMUM_MINOR')) && (int) $marketplaceTipsMinimumMinor >= 0 ? (int) $marketplaceTipsMinimumMinor : null,
         ],
         'pwyw' => [
@@ -3047,7 +3077,7 @@ return [
         | Vouchers. OFF by default, and deliberately so: a balance customers pay
         | into is a supervised question the moment it can be recharged, cashed
         | out or handed on. This one can do none of those — there is no method
-        | for any of them, and a guard test holds the absences — but it is still
+        | for any of them — but it is still
         | something to switch on knowingly rather than to find running.
         |
         | "instrument_type" decides when the tax falls, and it is frozen on each
@@ -3089,7 +3119,7 @@ return [
         'onboarding' => [
             // Which kind of provider account a merchant gets. This decides who runs the identity checks and
             // who absorbs a loss, and a provider will not change it once a merchant has onboarded — so an
-            // unsupported value is refused at boot rather than defaulted quietly.
+            // unsupported value is refused at boot rather than defaulted.
             //
             //   express  — the provider owns onboarding, identity and the merchant's own dashboard. The
             //              default: the least the platform has to build, and the most it carries.

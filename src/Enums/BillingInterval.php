@@ -19,7 +19,7 @@ enum BillingInterval: string
 
     /**
      * Approximate number of billing periods per year — used only to annualise prices for
-     * "save X% with yearly" style comparisons, never for actual proration maths.
+     * "save X% with yearly" style comparisons, never for actual proration math.
      */
     public function perYear(): int
     {

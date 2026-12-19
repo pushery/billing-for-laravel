@@ -34,4 +34,6 @@ return [
     'margin_scheme_note_works_of_art' => 'Régimen del margen de beneficio — objetos de arte',
     'margin_scheme_note_collectors_items' => 'Régimen del margen de beneficio — objetos de colección y antigüedades',
     'self_billed_note' => 'Autofactura: emitida por el destinatario en nombre del proveedor, por acuerdo previo.',
+    'late_interest' => 'Intereses de demora sobre el pago atrasado de :amount por los días del :from al :to, a :points puntos porcentuales sobre el tipo de interés básico',
+    'late_payment_lump_sum' => 'Cantidad fija por el pago atrasado de :amount',
 ];

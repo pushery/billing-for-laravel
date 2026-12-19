@@ -20,7 +20,10 @@ final readonly class PaymentCancellation
          * names none, as Mollie never does, or the status the payment still has. Null on a payment that was canceled.
          */
         public ?string $failureCode = null,
-        /** The provider's own words for keeping it, where it gave any. */
+        /**
+         * The provider's own words for keeping it: Stripe's error message, Mollie's `detail` without the status
+         * and title its SDK puts in front. Null where the provider gave none.
+         */
         public ?string $failureMessage = null,
     ) {}
 }

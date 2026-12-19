@@ -191,7 +191,8 @@ final readonly class StripePaymentMethods implements AdoptsCollectedPaymentMetho
         // The copy on the owner follows at once, from the method the ownership check already read, so the hub shows
         // the new card without another call. The webhook about the change writes the same values again.
         if (CardOnFileColumns::presentOn($billable)) {
-            $billable->forceFill(CardOnFileColumns::of($this->toValue($method, true)))->save();
+            CardOnFileColumns::write($billable, $this->toValue($method, true));
+            $billable->save();
         }
     }
 
@@ -202,7 +203,8 @@ final readonly class StripePaymentMethods implements AdoptsCollectedPaymentMetho
     public function mirror(Model $owner): void
     {
         if (CardOnFileColumns::presentOn($owner)) {
-            $owner->forceFill(CardOnFileColumns::of($this->default($owner)))->save();
+            CardOnFileColumns::write($owner, $this->default($owner));
+            $owner->save();
         }
     }
 

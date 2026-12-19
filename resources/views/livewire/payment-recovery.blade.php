@@ -24,13 +24,13 @@
 
             <div class="mt-4 flex flex-wrap gap-2">
                 <button type="button" wire:click="updatePaymentMethod" wire:loading.attr="disabled"
-                    class="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-50">
+                    class="rounded-lg bg-red-600 px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-50">
                     {{ __('billing::account.recovery.update') }}
                 </button>
 
                 @if ($canPayNow)
                     <button type="button" wire:click="payOutstanding" wire:loading.attr="disabled" wire:target="payOutstanding"
-                        class="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-50">
+                        class="rounded-lg bg-red-600 px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-50">
                         {{ __('billing::account.recovery.pay_now') }}
                     </button>
                 @endif
@@ -51,7 +51,7 @@
             </p>
 
             <button type="button" wire:click="updatePaymentMethod" wire:loading.attr="disabled"
-                class="mt-4 rounded-lg bg-amber-700 px-4 py-2 text-sm font-medium text-white hover:bg-amber-800 disabled:opacity-50">
+                class="mt-4 rounded-lg bg-amber-700 px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium text-white hover:bg-amber-800 disabled:opacity-50">
                 {{ __('billing::account.recovery.confirm') }}
             </button>
         </section>

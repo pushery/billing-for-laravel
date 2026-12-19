@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Models;
 
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Support\Carbon;
@@ -69,7 +70,7 @@ class CreatorTaxStatusRecord extends Model
     }
 
     /** Whether this interval covers a moment. Half-open: the start is included, the end is not. */
-    public function covers(Carbon $moment): bool
+    public function covers(CarbonInterface $moment): bool
     {
         if ($this->effective_from->greaterThan($moment)) {
             return false;
@@ -86,7 +87,7 @@ class CreatorTaxStatusRecord extends Model
      * current is exactly the silent default the whole area exists to prevent — with the added twist that it
      * would look like a recorded answer rather than an assumption.
      */
-    public function hasExpiredBy(Carbon $moment): bool
+    public function hasExpiredBy(CarbonInterface $moment): bool
     {
         return $this->attested_until instanceof Carbon && $this->attested_until->lessThanOrEqualTo($moment);
     }

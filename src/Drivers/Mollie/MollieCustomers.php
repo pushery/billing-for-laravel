@@ -86,7 +86,8 @@ final readonly class MollieCustomers implements CustomerRegistry, EnsuresProvide
         // Persisted before anything is done with it. A payment started against a customer whose reference
         // never reached the row would produce a mandate the webhook cannot resolve to anybody — the money
         // moves, the customer exists at the provider, and this package has no idea who they are.
-        $billable->forceFill([$column => $reference])->save();
+        $billable->setAttribute($column, $reference);
+        $billable->save();
 
         return $reference;
     }
@@ -114,7 +115,8 @@ final readonly class MollieCustomers implements CustomerRegistry, EnsuresProvide
             // Already gone at Mollie. The local reference still has to go.
         }
 
-        $billable->forceFill([$column => null])->save();
+        $billable->setAttribute($column, null);
+        $billable->save();
     }
 
     /** The column the directory reads, so both sides always mean the same field. */

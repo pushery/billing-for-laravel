@@ -18,7 +18,7 @@
         <span>{{ __($notice->messageKey) }}</span>
     @endif
     @if ($notice->ctaRoute !== null && $notice->ctaKey !== null && Route::has($notice->ctaRoute))
-        <a href="{{ route($notice->ctaRoute) }}" class="inline-flex shrink-0 rounded-lg px-3 py-1.5 font-medium text-white {{ $action }}">
+        <a href="{{ route($notice->ctaRoute) }}" class="inline-flex items-center shrink-0 rounded-lg px-3 py-1.5 pointer-coarse:min-h-11 font-medium text-white {{ $action }}">
             {{ __($notice->ctaKey) }}
         </a>
     @endif

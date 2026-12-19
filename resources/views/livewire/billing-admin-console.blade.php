@@ -59,17 +59,17 @@
                 {{-- text-base on mobile (≥16px) avoids iOS Safari's zoom-on-focus; the focus ring is an explicit,
                      high-contrast focus indicator so it does not rely on the fragile UA default outline. --}}
                 <input id="comp-owner" type="text" wire:model="compOwnerId" required
-                    class="sm:h-10 mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-base shadow-sm focus:border-gray-500 focus:outline-none focus:ring-2 focus:ring-gray-900 sm:text-sm dark:border-gray-700 dark:bg-gray-900 dark:focus:ring-gray-100">
+                    class="sm:h-10 mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 pointer-coarse:min-h-11 text-base shadow-sm focus:border-gray-500 focus:outline-none focus:ring-2 focus:ring-gray-900 sm:text-sm dark:border-gray-700 dark:bg-gray-900 dark:focus:ring-gray-100">
             </div>
             <div class="flex-1">
                 <label for="comp-tier" class="block text-sm font-medium">
                     {{ __('billing::admin.comp.tier') }} <span aria-hidden="true" class="text-red-600 dark:text-red-400">*</span>
                 </label>
                 <input id="comp-tier" type="text" wire:model="compTier" required
-                    class="sm:h-10 mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-base shadow-sm focus:border-gray-500 focus:outline-none focus:ring-2 focus:ring-gray-900 sm:text-sm dark:border-gray-700 dark:bg-gray-900 dark:focus:ring-gray-100">
+                    class="sm:h-10 mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 pointer-coarse:min-h-11 text-base shadow-sm focus:border-gray-500 focus:outline-none focus:ring-2 focus:ring-gray-900 sm:text-sm dark:border-gray-700 dark:bg-gray-900 dark:focus:ring-gray-100">
             </div>
             <button type="submit"
-                class="rounded-lg sm:h-10 bg-gray-900 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-gray-900 focus:ring-offset-2 dark:bg-white dark:text-gray-900 dark:hover:bg-gray-200 dark:focus:ring-gray-100 dark:focus:ring-offset-gray-950">
+                class="rounded-lg sm:h-10 bg-gray-900 px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium text-white shadow-sm hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-gray-900 focus:ring-offset-2 dark:bg-white dark:text-gray-900 dark:hover:bg-gray-200 dark:focus:ring-gray-100 dark:focus:ring-offset-gray-950">
                 {{ __('billing::admin.comp.submit') }}
             </button>
         </form>
@@ -100,7 +100,7 @@
                     {{-- The file is one click away, not withheld: it is the only thing the difference can be
                          traced in. What the click buys is that nobody forwards it without having read this. --}}
                     <button type="button" wire:click="exportDatevAnyway"
-                        class="mt-2 rounded-lg bg-amber-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-800">
+                        class="mt-2 rounded-lg bg-amber-700 px-3 py-1.5 pointer-coarse:min-h-11 text-sm font-medium text-white hover:bg-amber-800">
                         {{ __('billing::admin.datev.download_anyway') }}
                     </button>
                 </div>
@@ -131,15 +131,15 @@
             <div class="space-y-1 sm:w-44">
                 <label for="datev-from" class="block text-xs font-medium text-gray-600 dark:text-gray-300">{{ __('billing::admin.datev.from') }}</label>
                 <input id="datev-from" type="date" wire:model="datevFrom" required
-                    class="sm:h-10 w-full rounded-lg border border-gray-300 px-3 py-2 text-base sm:text-sm dark:border-gray-700 dark:bg-gray-900">
+                    class="sm:h-10 w-full rounded-lg border border-gray-300 px-3 py-2 pointer-coarse:min-h-11 text-base sm:text-sm dark:border-gray-700 dark:bg-gray-900">
             </div>
             <div class="space-y-1 sm:w-44">
                 <label for="datev-to" class="block text-xs font-medium text-gray-600 dark:text-gray-300">{{ __('billing::admin.datev.to') }}</label>
                 <input id="datev-to" type="date" wire:model="datevTo" required
-                    class="sm:h-10 w-full rounded-lg border border-gray-300 px-3 py-2 text-base sm:text-sm dark:border-gray-700 dark:bg-gray-900">
+                    class="sm:h-10 w-full rounded-lg border border-gray-300 px-3 py-2 pointer-coarse:min-h-11 text-base sm:text-sm dark:border-gray-700 dark:bg-gray-900">
             </div>
             <button type="submit"
-                class="rounded-lg sm:h-10 bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800 dark:bg-white dark:text-gray-900 dark:hover:bg-gray-100">
+                class="rounded-lg sm:h-10 bg-gray-900 px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium text-white hover:bg-gray-800 dark:bg-white dark:text-gray-900 dark:hover:bg-gray-100">
                 {{ __('billing::admin.datev.submit') }}
             </button>
         </form>
@@ -173,12 +173,12 @@
                     {{ __('billing::admin.cancel.owner_id') }} <span aria-hidden="true" class="text-red-600 dark:text-red-400">*</span>
                 </label>
                 <input id="cancel-owner" type="text" wire:model="cancelOwnerId" required
-                    class="sm:h-10 mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-base shadow-sm focus:border-gray-500 focus:outline-none focus:ring-2 focus:ring-gray-900 sm:text-sm dark:border-gray-700 dark:bg-gray-900 dark:focus:ring-gray-100">
+                    class="sm:h-10 mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 pointer-coarse:min-h-11 text-base shadow-sm focus:border-gray-500 focus:outline-none focus:ring-2 focus:ring-gray-900 sm:text-sm dark:border-gray-700 dark:bg-gray-900 dark:focus:ring-gray-100">
             </div>
             {{-- Destructive, and colored to say so. A support agent reaches this form beside the comp form,
                  and the two must not look like the same kind of button. --}}
             <button type="submit"
-                class="rounded-lg sm:h-10 bg-red-700 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-red-800 focus:outline-none focus:ring-2 focus:ring-red-700 focus:ring-offset-2 dark:focus:ring-offset-gray-950">
+                class="rounded-lg sm:h-10 bg-red-700 px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium text-white shadow-sm hover:bg-red-800 focus:outline-none focus:ring-2 focus:ring-red-700 focus:ring-offset-2 dark:focus:ring-offset-gray-950">
                 {{ __('billing::admin.cancel.submit') }}
             </button>
         </form>

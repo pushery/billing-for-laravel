@@ -85,7 +85,7 @@ final readonly class StartSubscriptionOnMandate
 
             // `firstOrFail`, not `first` plus a null check. The row was claimed by the UPDATE above, inside
             // this transaction, so it is there — a null would mean something impossible happened, and
-            // returning quietly on it would leave a customer who has paid with no subscription and nothing
+            // returning on it would leave a customer who has paid with no subscription and nothing
             // anywhere saying so. Failing puts it where a failed job is looked at.
             $intent = SubscriptionIntent::model()::query()
                 ->where('payment_reference', $event->paymentReference)
@@ -320,7 +320,7 @@ final readonly class StartSubscriptionOnMandate
     {
         // No `is_string()` guard, unlike the engine's twin: the intent's column is typed, so the coalesce
         // cannot produce anything else here, and a check the type system already makes is a branch no run
-        // can enter -- which under a 100% floor reads as a missing test rather than as an impossible case.
+        // can enter.
         $class = Relation::getMorphedModel($intent->owner_type) ?? $intent->owner_type;
 
         if (! is_subclass_of($class, Model::class)) {

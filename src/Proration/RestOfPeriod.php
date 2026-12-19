@@ -14,6 +14,7 @@ use Pushery\Billing\Enums\OrderStatus;
 use Pushery\Billing\Models\CreditLedgerEntry;
 use Pushery\Billing\Models\InvoiceRecord;
 use Pushery\Billing\Models\Order;
+use Pushery\Billing\Models\OrderItem;
 use Pushery\Billing\Models\Subscription;
 use Pushery\Billing\Support\CreditLedger;
 use Pushery\Billing\Support\LocalBillingEngine;
@@ -33,13 +34,20 @@ use Pushery\Billing\ValueObjects\Plan;
  * yearly one is worth a twelfth of the yearly price for a month, not the yearly price. The period keeps its end, and
  * from there the new tier is billed in full over its own interval.
  *
+ * A difference is rounded once, on the gross, half away from zero. The package prices every order gross, and its
+ * documents take the net and the tax from what was charged, so they add up to it; a difference rounded as net and tax
+ * apart would charge a cent the document then states differently.
+ *
  * Only a period that was paid is squared. A free trial charges nothing for its days, so a change inside it changes
  * nothing that was paid; a period whose payment failed is collected again at the terms in force by then.
  *
  * Where the cycle prices a tier itself, through the subscription's own lines and their resolvers or through a
- * configured step, the catalog price is not what anybody pays: the tier in force is valued at what the period's own
- * order charged for its subscription and usage lines, and the tier changed to at what the next cycle charges for them
- * ({@see LocalBillingEngine::tierCharge()}).
+ * configured step, the catalog price is not what anybody pays: the tier in force is valued at what the period's
+ * payments hold for it over the time left, the subscription and usage lines of the period's own order and the charge
+ * every dearer change since made for the rest of the period, each over its own span. The tier changed to is valued at
+ * what the next cycle charges for it ({@see LocalBillingEngine::tierCharge()}). Where a coupon ran in the period, both
+ * are valued after it: the period's own order carries its share as a line, and the tier changed to takes the share the
+ * coupon would take of it. A discount allowance stays out of both, as it is the owner's and not a price of the tier.
  *
  * The credit for a cheaper tier gives back what the period's payments hold for the time left, counting the period's
  * own order and every charge for the rest of it a dearer tier made since, each over its own span, less what earlier
@@ -62,8 +70,9 @@ final readonly class RestOfPeriod
     public function forTierChange(Subscription $subscription, Plan $from, Plan $to, CarbonInterface $at): ?Money
     {
         $remaining = $this->secondsRemaining($subscription, $at);
+        $end = $subscription->current_period_end;
 
-        if ($remaining === null) {
+        if ($remaining === null || ! $end instanceof CarbonInterface) {
             return null;
         }
 
@@ -73,21 +82,24 @@ final readonly class RestOfPeriod
             return Money::zero($to->amount->currency);
         }
 
-        $charged = $this->engine->tierCharge($subscription, $to->key, $to->amount);
+        // A coupon that ran in the period lowers the price of both tiers for the rest of it, so both are valued after it.
+        $charged = $this->engine->tierCharge($subscription, $to->key, $to->amount, afterCoupon: $this->couponRanIn($paid));
 
-        // The cycle prices the tier itself, so seats are in the lines already, and the tier in force is worth what its
-        // payment charged for the period.
+        // The cycle prices the tier itself, so seats are in the lines already, and the tier in force is worth what the
+        // period's payments hold for it over the time left, a dearer change's charge for the rest of it included.
         if ($charged instanceof Money) {
-            $perSecond = $charged->minorUnits / $this->intervalSeconds($subscription, $to->interval)
-                - $this->recurringChargeOf($paid) / max(1, $this->periodSeconds($subscription));
+            $value = $remaining * $charged->minorUnits / $this->intervalSeconds($subscription, $to->interval)
+                - $this->heldForTheTierInForce($subscription, $end, $remaining);
 
-            return Money::of((int) round($remaining * $perSecond), $to->amount->currency);
+            return Money::of($this->minorUnits($value), $to->amount->currency);
         }
 
-        $perSecond = $to->amount->minorUnits / $this->intervalSeconds($subscription, $to->interval)
-            - $from->amount->minorUnits / $this->intervalSeconds($subscription, $from->interval);
+        $value = ($subscription->seat_quantity ?? 1) * (
+            $remaining * $to->amount->minorUnits / $this->intervalSeconds($subscription, $to->interval)
+            - $remaining * $from->amount->minorUnits / $this->intervalSeconds($subscription, $from->interval)
+        );
 
-        return Money::of((int) round(($subscription->seat_quantity ?? 1) * $remaining * $perSecond), $to->amount->currency);
+        return Money::of($this->minorUnits($value), $to->amount->currency);
     }
 
     /**
@@ -109,7 +121,7 @@ final readonly class RestOfPeriod
 
         $value = ($to - $from) * $remaining * $plan->amount->minorUnits / $this->intervalSeconds($subscription, $plan->interval);
 
-        return Money::of((int) round($value), $plan->amount->currency);
+        return Money::of($this->minorUnits($value), $plan->amount->currency);
     }
 
     /**
@@ -166,24 +178,15 @@ final readonly class RestOfPeriod
      */
     private function unusedShares(Subscription $subscription, Carbon $end, CarbonInterface $at): array
     {
-        $paid = Order::model()::query()
-            ->where('subscription_id', $subscription->getKey())
-            ->where('status', OrderStatus::Paid)
-            ->where('period_start', '>=', $subscription->current_period_start)
-            ->where('period_start', '<', $end)
-            ->orderBy('period_start')
-            ->orderBy('id')
-            ->get();
-
         $shares = [];
 
-        foreach ($paid as $order) {
+        foreach ($this->paidOrdersOf($subscription, $end) as $order) {
             $since = $order->period_start;
             $span = $since instanceof Carbon ? $end->getTimestamp() - $since->getTimestamp() : 0;
             $remaining = max(0, min($span, $end->getTimestamp() - $at->getTimestamp()));
             $invoice = InvoiceRecord::model()::query()->where('order_id', $order->getKey())->first();
             $source = $invoice instanceof InvoiceRecord ? $invoice : $order;
-            $share = $span < 1 ? 0 : (int) round($this->grossOf($order) * $remaining / $span) - $this->creditedFrom($source);
+            $share = $span < 1 ? 0 : $this->minorUnits($this->grossOf($order) * $remaining / $span) - $this->creditedFrom($source);
 
             if ($share > 0) {
                 $shares[] = [$source, $share];
@@ -191,6 +194,16 @@ final readonly class RestOfPeriod
         }
 
         return $shares;
+    }
+
+    /**
+     * A value in minor units, rounded once and half away from zero. Taken to eight places first: a value is the time
+     * left over the seconds of an interval, and the noise of that division must not turn an exact half cent into one
+     * just below it, while two values a second apart differ by far more than eight places.
+     */
+    private function minorUnits(float $value): int
+    {
+        return (int) round(round($value, 8));
     }
 
     /** What an order took before any credit paid part of it: the credit line is negative, so taking it off adds it back. */
@@ -218,10 +231,78 @@ final readonly class RestOfPeriod
             ->sum('amount_minor');
     }
 
-    /** What an order charged for the subscription and usage lines of its period, in minor units. */
+    /**
+     * What the period's payments hold for the tier in force over the time left, in minor units: what each paid order of
+     * the period charged for the subscription, its usage and the rest of the period after a dearer change, each over its
+     * own span from its start to the period's end.
+     */
+    private function heldForTheTierInForce(Subscription $subscription, CarbonInterface $end, int $remaining): float
+    {
+        $held = 0.0;
+
+        foreach ($this->paidOrdersOf($subscription, $end) as $order) {
+            $since = $order->period_start;
+            $span = $since instanceof Carbon ? $end->getTimestamp() - $since->getTimestamp() : 0;
+
+            if ($span > 0) {
+                $held += $this->recurringChargeOf($order) * min($span, $remaining) / $span;
+            }
+        }
+
+        return $held;
+    }
+
+    /**
+     * Every paid order of the period the subscription is in: its own and the charges for the rest of it, oldest first.
+     *
+     * @return iterable<Order>
+     */
+    private function paidOrdersOf(Subscription $subscription, CarbonInterface $end): iterable
+    {
+        return Order::model()::query()
+            ->where('subscription_id', $subscription->getKey())
+            ->where('status', OrderStatus::Paid)
+            ->where('period_start', '>=', $subscription->current_period_start)
+            ->where('period_start', '<', $end)
+            ->orderBy('period_start')
+            ->orderBy('id')
+            ->get();
+    }
+
+    /**
+     * What an order charged for the subscription and usage lines of its period, after the share a coupon took of them,
+     * and for the rest of the period after a dearer change, in minor units.
+     */
     private function recurringChargeOf(Order $order): int
     {
-        return (int) $order->items()->whereIn('type', [OrderItemType::Subscription, OrderItemType::Usage])->sum('total_minor');
+        $total = 0;
+        $types = [OrderItemType::Subscription, OrderItemType::Usage, OrderItemType::Proration, OrderItemType::Discount];
+
+        foreach ($order->items()->whereIn('type', $types)->get() as $line) {
+            if ($line->type !== OrderItemType::Discount || $this->isCouponLine($line)) {
+                $total += $line->total_minor;
+            }
+        }
+
+        return $total;
+    }
+
+    /** Whether a coupon took its share of the order, which a line of its own records. */
+    private function couponRanIn(Order $order): bool
+    {
+        foreach ($order->items()->where('type', OrderItemType::Discount)->get() as $line) {
+            if ($this->isCouponLine($line)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** Whether a discount line is a coupon's share, which names the coupon, rather than an allowance taken off. */
+    private function isCouponLine(OrderItem $line): bool
+    {
+        return is_string($line->metadata['coupon'] ?? null);
     }
 
     /** The order that paid the period the subscription is in, or null where none was paid. */

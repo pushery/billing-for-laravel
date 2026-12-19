@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Exceptions;
 
+use Pushery\Billing\Support\UntrustedValue;
 use RuntimeException;
 
 /**
@@ -43,12 +44,10 @@ final class TaxModeUnsupported extends RuntimeException
      */
     public static function unresolvable(mixed $mode, array $resolvable): self
     {
-        // The configured value is echoed back so the operator can see which value was rejected, but it is
-        // bounded and stripped of control characters first: this message is persisted into failure-reason
-        // columns and written to logs, where an unbounded value with embedded newlines forges log structure.
-        $clean = is_string($mode) ? (string) preg_replace('/[^\P{C}]++/u', '', $mode) : '';
+        // The configured value is echoed back so the operator can see which value was rejected, in the form
+        // the failure-reason columns and logs this message is written to can carry.
         $shown = is_string($mode)
-            ? "'".(mb_strlen($clean) > 32 ? mb_substr($clean, 0, 32).'…' : $clean)."'"
+            ? "'".UntrustedValue::readable($mode)."'"
             : 'a value of type '.get_debug_type($mode);
         $modes = implode(', ', array_map(static fn (string $m): string => "'{$m}'", $resolvable));
 

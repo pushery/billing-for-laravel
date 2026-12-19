@@ -23,4 +23,11 @@ enum RefundStatus: string
 
     /** The refund was canceled before it was paid out, and the money stayed with the merchant. */
     case Canceled = 'canceled';
+
+    /**
+     * The provider named a status this package does not know. Its own word is in the
+     * `providerStatus` of the refund's state. The refund may still pay out, so it counts as
+     * standing and is not one to make a second time, and whether the customer has the money needs a reader.
+     */
+    case Unknown = 'unknown';
 }

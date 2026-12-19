@@ -19,6 +19,7 @@ use Pushery\Billing\Events\InvoiceNotIssued;
 use Pushery\Billing\Models\InvoiceRecord;
 use Pushery\Billing\Models\Order;
 use Pushery\Billing\Models\OrderItem;
+use Pushery\Billing\Support\BillingConnection;
 use Pushery\Billing\ValueObjects\Money;
 use Throwable;
 
@@ -146,16 +147,24 @@ final readonly class OrderInvoiceIssuer
      * The failure goes to the application's exception handler, where an operator looks for it, and
      * {@see InvoiceNotIssued} names the order, so a listener can tell whoever keeps the books. A listener that
      * throws is reported too, because its failure must not undo the collection either.
+     *
+     * The announcement waits for the commit of the transaction the issuing ran in, the outermost one included, and
+     * a transaction that rolls back announces nothing. The catch waits with it, so a listener that throws after the
+     * commit is reported as well, and the code that committed carries on.
      */
     private function notIssued(Order $order, Throwable $failure): void
     {
         $this->report($failure);
 
-        try {
-            Container::getInstance()->make(Dispatcher::class)->dispatch(new InvoiceNotIssued($order, $failure->getMessage()));
-        } catch (Throwable $unheard) {
-            $this->report($unheard);
-        }
+        BillingConnection::connection()->afterCommit(function () use ($order, $failure): void {
+            try {
+                Container::getInstance()->make(Dispatcher::class)->dispatch(
+                    new InvoiceNotIssued($order, $failure->getMessage()),
+                );
+            } catch (Throwable $unheard) {
+                $this->report($unheard);
+            }
+        });
     }
 
     private function raise(Order $order): ?InvoiceRecord
@@ -367,7 +376,7 @@ final readonly class OrderInvoiceIssuer
      * The lines as they stood, in the order they were billed, each stated the way a document line is read.
      *
      * A discount or a credit line carries a negative total and is kept as such: an invoice that shows the
-     * gross and quietly nets the discount away tells the reader a price that was never charged.
+     * gross and nets the discount away tells the reader a price that was never charged.
      *
      * The order was priced gross, and a document line is read for its net, its net unit price and its rate:
      * {@see Line::fromArray()} takes a missing net as zero and a missing rate as 0%. Frozen with neither, every
@@ -418,7 +427,7 @@ final readonly class OrderInvoiceIssuer
      * The rate a line states, as a percentage: the statutory rate the supply was taxed at.
      *
      * The quotient of the rounded amounts is no rate a country has, and a line states the law's. Where the
-     * calculator named no rate although tax was charged, the quotient to one decimal stands in, which is what
+     * calculator named no rate although tax was charged, the quotient to one decimal stands in for it, which is what
      * the lines frozen from Stripe state for the same reason.
      */
     private function lineRate(DeterminedOrderTax $tax): float

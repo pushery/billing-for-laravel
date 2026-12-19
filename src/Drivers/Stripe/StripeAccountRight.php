@@ -38,4 +38,10 @@ enum StripeAccountRight: string
 
     /** A shop's domain for the wallets on its page, for {@see StripePaymentMethodDomains}. */
     case PaymentMethodDomainsWrite = 'payment_method_domains_write';
+
+    /**
+     * Customers of the account, created with {@see StripeAccountCustomers::create()} for a payment from a customer's
+     * balance, such as a bank transfer on Stripe's checkout page.
+     */
+    case CustomersWrite = 'customers_write';
 }

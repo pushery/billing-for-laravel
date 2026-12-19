@@ -34,4 +34,6 @@ return [
     'margin_scheme_note_works_of_art' => 'Regime del margine — oggetti d’arte',
     'margin_scheme_note_collectors_items' => 'Regime del margine — oggetti da collezione e di antiquariato',
     'self_billed_note' => 'Autofattura: emessa dal destinatario per conto del fornitore, previo accordo.',
+    'late_interest' => 'Interessi di mora sul pagamento tardivo di :amount per i giorni dal :from al :to, a :points punti percentuali sopra il tasso di riferimento',
+    'late_payment_lump_sum' => 'Importo forfettario per il pagamento tardivo di :amount',
 ];

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Events;
 
+use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
 use Illuminate\Queue\SerializesModels;
 use Pushery\Billing\Models\InvoiceRecord;
 use Pushery\Billing\ValueObjects\Money;
@@ -28,8 +29,11 @@ use Pushery\Billing\ValueObjects\Money;
  * `$correction` is the document that is being put back, not the original invoice. `$received` is what
  * actually arrived, which may be less than what was written off — a partial recovery is still a recovery,
  * and the cascade is what decides how much of the tax follows it.
+ *
+ * Raised inside a transaction, it reaches its listeners when that transaction commits, the outermost one
+ * included: a listener reads what has been written, and a run that rolls back raises nothing.
  */
-final readonly class WriteOffRecovered implements BillingDomainEvent
+final readonly class WriteOffRecovered implements BillingDomainEvent, ShouldDispatchAfterCommit
 {
     use SerializesModels;
 

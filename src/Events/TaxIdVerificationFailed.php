@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Events;
 
+use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Queue\SerializesModels;
 
@@ -15,8 +16,11 @@ use Illuminate\Queue\SerializesModels;
  * `reverseChargeInvoices` holds the provider references of this owner's invoices issued with the charge reversed
  * under that number, which are the ones to look at again. It can be empty: a one-off checkout without an invoice
  * record can have gone out under the number too.
+ *
+ * Raised inside a transaction, it reaches its listeners when that transaction commits, the outermost one
+ * included: a listener reads what has been written, and a run that rolls back raises nothing.
  */
-final readonly class TaxIdVerificationFailed implements BillingDomainEvent
+final readonly class TaxIdVerificationFailed implements BillingDomainEvent, ShouldDispatchAfterCommit
 {
     use SerializesModels;
 

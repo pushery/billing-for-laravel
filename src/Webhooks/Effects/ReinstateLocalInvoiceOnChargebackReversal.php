@@ -54,7 +54,10 @@ final readonly class ReinstateLocalInvoiceOnChargebackReversal implements Dedupe
 
     public function __invoke(ChargebackReversed $event): void
     {
-        $invoice = LocalInvoiceCredit::invoiceFor($event->reference);
+        // A cycle the dunning collected again names its second payment, so the chargeback finds it where the payment
+        // no longer does.
+        $invoice = LocalInvoiceCredit::invoiceFor($event->reference)
+            ?? LocalInvoiceCredit::invoiceForChargeback($event->disputeReference, $event->reference);
 
         if (! $invoice instanceof InvoiceRecord) {
             return;

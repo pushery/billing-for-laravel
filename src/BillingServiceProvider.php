@@ -36,6 +36,7 @@ use Pushery\Billing\Console\Commands\AdvanceBuyerProtectionCommand;
 use Pushery\Billing\Console\Commands\AdvanceDunningCommand;
 use Pushery\Billing\Console\Commands\AnnounceLapsedAttestationsCommand;
 use Pushery\Billing\Console\Commands\AnnouncePriceChangesCommand;
+use Pushery\Billing\Console\Commands\AnnounceTaxRateCorrectionsCommand;
 use Pushery\Billing\Console\Commands\AnnounceUpcomingFilingsCommand;
 use Pushery\Billing\Console\Commands\AnnounceVoucherVolumeCommand;
 use Pushery\Billing\Console\Commands\ArrangeAnnualTermsCommand;
@@ -304,6 +305,7 @@ use Pushery\Billing\Marketplace\SelfBillingAgreementGuard;
 use Pushery\Billing\Marketplace\SelfBillingEngine;
 use Pushery\Billing\Marketplace\UnmovedMerchantShares;
 use Pushery\Billing\Models\InPersonSaleRecord;
+use Pushery\Billing\Models\Referral;
 use Pushery\Billing\Models\UsageGrant;
 use Pushery\Billing\Models\UsageReservation;
 use Pushery\Billing\Notifiers\HubBillingActionUrls;
@@ -427,12 +429,11 @@ final class BillingServiceProvider extends ServiceProvider
             Cashier::ignoreRoutes();
         }
 
-        $this->app->singleton(
-            BillingManager::class,
-            static fn (Application $app): BillingManager => new BillingManager($app->make(Repository::class)),
-        );
+        // Without a configuration of its own the manager reads the one of the container at each question, so a
+        // configuration a request sets reaches the drivers under Octane, where the manager outlives the request.
+        $this->app->singleton(BillingManager::class, static fn (): BillingManager => new BillingManager);
 
-        $this->app->singleton(WebhookEffectRegistry::class);
+        $this->app->singleton(WebhookEffectRegistry::class, static fn (): WebhookEffectRegistry => new WebhookEffectRegistry);
         $this->app->bind(ScheduleHeartbeat::class, NullScheduleHeartbeat::class);
         $this->app->bind(WebhookEffectMiddleware::class, NoWebhookEffectMiddleware::class);
 
@@ -614,9 +615,9 @@ final class BillingServiceProvider extends ServiceProvider
             balance: $app->bound(InternalBalance::class) ? $app->make(InternalBalance::class) : null,
         ));
 
-        // Bound explicitly, and the reason is a container subtlety that cost a debugging round: the engine's
+        // Bound explicitly, and the reason is a container subtlety: the engine's
         // exchange-rate seam is a nullable parameter with a default, and for a class the container has no
-        // binding for, Laravel prefers that default over resolving it. So autowiring quietly handed the
+        // binding for, Laravel prefers that default over resolving it. So autowiring handed the
         // engine `null` and every foreign-currency settlement went through unfrozen — a seam that exists,
         // resolves in isolation, and never fires. Exactly the shape of defect this layer keeps finding.
         //
@@ -1178,6 +1179,7 @@ final class BillingServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        $this->handTheStateStoreToThePruner();
         $this->loadViewsFrom(__DIR__.'/../resources/views', 'billing');
 
         // The app-shell banner, a plain Blade component the host drops into its layout, registered beside the views
@@ -1196,8 +1198,13 @@ final class BillingServiceProvider extends ServiceProvider
 
         // A receipt from the counter is filed under the sale it documents, by an alias rather than a class name, and
         // the alias is registered here. The alias is no class, so without this entry the receipt's owner cannot be
-        // resolved on any host, whether it enforces a morph map or not.
-        Relation::morphMap([InPersonSaleRecord::MORPH_ALIAS => InPersonSaleRecord::model()]);
+        // resolved on any host, whether it enforces a morph map or not. A referral reward names the row kept for the
+        // application's key for the referral by an alias as well, so its ledger entry names the row the same way on a
+        // host that enforces a morph map and on one that replaces the model.
+        Relation::morphMap([
+            InPersonSaleRecord::MORPH_ALIAS => InPersonSaleRecord::model(),
+            Referral::MORPH_ALIAS => Referral::model(),
+        ]);
 
         $this->callAfterResolving(BroadcastManager::class, $this->authorizeOwnerChannel(...));
 
@@ -1417,6 +1424,7 @@ final class BillingServiceProvider extends ServiceProvider
                 ReconcileAccountPaymentsCommand::class,
                 ReconcileCyclePaymentsCommand::class,
                 TaxRateCorrectionsCommand::class,
+                AnnounceTaxRateCorrectionsCommand::class,
                 DatevExportCommand::class,
                 CancelSubscriptionCommand::class,
                 GrantTierCommand::class,
@@ -1562,7 +1570,7 @@ final class BillingServiceProvider extends ServiceProvider
             self::scheduleCacheKeyPruning($schedule, $withHeartbeat);
             // The drift guard: read the provider's own totals back and compare, and alarm on a backlog held
             // past the point it can still be billed. The flush is quiet about both by design — this is the
-            // daily check that surfaces revenue quietly going uncollected.
+            // daily check that surfaces revenue going uncollected.
             $withHeartbeat($schedule->command('billing:usage:reconcile')->dailyAt('04:00')->withoutOverlapping(self::LOCK_DAILY)->onOneServer(), 'billing:usage:reconcile');
             // What became of the refunds and chargebacks the provider's webhook does not report: a refund that failed or
             // was canceled, a chargeback the bank reversed. Registered only where the active driver binds a reader for
@@ -1595,6 +1603,10 @@ final class BillingServiceProvider extends ServiceProvider
             // The filing obligations, announced before their day. Daily, because the notice window is
             // measured in days and a weekly sweep would land inside it by chance rather than by design.
             $withHeartbeat($schedule->command('billing:filings:announce')->dailyAt('06:15')->withoutOverlapping(self::LOCK_DAILY)->onOneServer(), 'billing:filings:announce');
+            // The corrections a rate learned after the invoice makes, each announced once at the rate of the period's
+            // last day. A rate the history learns writes no row, so nothing else would notice. Silent where no dated
+            // rate history is configured or bound.
+            $withHeartbeat($schedule->command('billing:tax-rates:announce-corrections')->dailyAt('06:20')->withoutOverlapping(self::LOCK_DAILY)->onOneServer(), 'billing:tax-rates:announce-corrections');
             // The voucher-volume levels, the second entry here registered conditionally. Vouchers
             // are off by default and the whole feature waits on a legal question; a schedule entry that ran
             // anyway would query an empty table every morning on every install that never issued a voucher.
@@ -1845,13 +1857,29 @@ final class BillingServiceProvider extends ServiceProvider
     }
 
     /**
+     * The notes of a scheduled swap, its hold and the day a failed arrangement is tried again, live under `billing:`
+     * in the store `billing.cache.state_store` names, which can be a store beside the default store. The pruner is
+     * handed that store when it is resolved, so an expired note is deleted like every other expired key of the
+     * package. It deletes under `billing:` in every store it reaches, so the store comes without a prefix of its own,
+     * and where the setting names none, it is the default store, which the pruner reads once.
+     */
+    private function handTheStateStoreToThePruner(): void
+    {
+        $this->app->when(PruneExpiredCacheKeys::class)->needs('$also')->give(static function (Application $app): array {
+            $store = $app->make(Repository::class)->get('billing.cache.state_store');
+
+            return [['store' => is_string($store) && $store !== '' ? $store : null, 'keys' => []]];
+        });
+    }
+
+    /**
      * Schedule the pruning of the expired cache entries this package keeps, in either mode.
      *
-     * A database or a file store deletes an expired entry only when its key is read again, and the holds of a
+     * A database or a file store deletes an expired entry only when its key is read again, and the notes of a
      * scheduled swap and the counters of the rate limiter are written under keys nobody reads once their moment has
-     * passed. PruneExpiredCacheKeys deletes them from the default store and the store of the rate limiter, and does
-     * nothing on a store that expires its entries itself. A callback carries no command, so the entry is named after
-     * the class, which the overlap and the one-server lock need.
+     * passed. PruneExpiredCacheKeys deletes them from the default store, the store of the rate limiter and the store
+     * `billing.cache.state_store` names, and does nothing on a store that expires its entries itself. A callback
+     * carries no command, so the entry is named after the class, which the overlap and the one-server lock need.
      *
      * @param  Closure(Event, string): Event  $withHeartbeat
      */

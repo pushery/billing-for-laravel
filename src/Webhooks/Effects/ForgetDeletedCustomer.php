@@ -35,12 +35,12 @@ final readonly class ForgetDeletedCustomer
         }
 
         $column = $this->config->get('billing.customer.column', 'stripe_id');
-        $cleared = [is_string($column) && $column !== '' ? $column : 'stripe_id' => null];
+        $owner->setAttribute(is_string($column) && $column !== '' ? $column : 'stripe_id', null);
 
         if (CardOnFileColumns::presentOn($owner)) {
-            $cleared = [...$cleared, ...CardOnFileColumns::of(null)];
+            CardOnFileColumns::write($owner, null);
         }
 
-        $owner->forceFill($cleared)->save();
+        $owner->save();
     }
 }
