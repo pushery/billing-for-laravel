@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Marketplace;
 
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
 use Pushery\Billing\Enums\DocumentDeliveryEvent;
@@ -36,25 +37,25 @@ use Pushery\Billing\Models\DocumentDelivery;
 final readonly class DocumentDeliveryLog
 {
     /** The document is where its recipient can reach it. */
-    public function provided(string $documentNumber, ?Model $merchant = null, ?string $channel = null, ?Carbon $at = null): DocumentDelivery
+    public function provided(string $documentNumber, ?Model $merchant = null, ?string $channel = null, ?CarbonInterface $at = null): DocumentDelivery
     {
         return $this->record($documentNumber, DocumentDeliveryEvent::Provided, $merchant, $channel, at: $at);
     }
 
     /** The recipient was told it is there. */
-    public function notified(string $documentNumber, ?Model $merchant = null, ?string $channel = null, ?string $recipient = null, ?Carbon $at = null): DocumentDelivery
+    public function notified(string $documentNumber, ?Model $merchant = null, ?string $channel = null, ?string $recipient = null, ?CarbonInterface $at = null): DocumentDelivery
     {
         return $this->record($documentNumber, DocumentDeliveryEvent::Notified, $merchant, $channel, $recipient, at: $at);
     }
 
     /** Telling them did not work. The document is not delivered, and the reason is on the record. */
-    public function notificationFailed(string $documentNumber, ?Model $merchant = null, ?string $channel = null, ?string $recipient = null, ?string $reason = null, ?Carbon $at = null): DocumentDelivery
+    public function notificationFailed(string $documentNumber, ?Model $merchant = null, ?string $channel = null, ?string $recipient = null, ?string $reason = null, ?CarbonInterface $at = null): DocumentDelivery
     {
         return $this->record($documentNumber, DocumentDeliveryEvent::NotificationFailed, $merchant, $channel, $recipient, $reason, $at);
     }
 
     /** They fetched it. Every fetch is kept, because a count nobody can audit is not evidence. */
-    public function retrieved(string $documentNumber, ?Model $merchant = null, ?Carbon $at = null): DocumentDelivery
+    public function retrieved(string $documentNumber, ?Model $merchant = null, ?CarbonInterface $at = null): DocumentDelivery
     {
         return $this->record($documentNumber, DocumentDeliveryEvent::Retrieved, $merchant, at: $at);
     }
@@ -146,7 +147,7 @@ final readonly class DocumentDeliveryLog
         ?string $channel = null,
         ?string $recipient = null,
         ?string $detail = null,
-        ?Carbon $at = null,
+        ?CarbonInterface $at = null,
     ): DocumentDelivery {
         return DocumentDelivery::model()::query()->create([
             'document_number' => $documentNumber,

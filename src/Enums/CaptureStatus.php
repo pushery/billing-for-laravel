@@ -17,4 +17,11 @@ enum CaptureStatus: string
 
     /** The capture failed after the provider accepted it, and the money stayed on hold or with the customer. */
     case Failed = 'failed';
+
+    /**
+     * The provider named a status this package does not know. Its own word is in the
+     * `providerStatus` of the capture's state. The capture may still move the money, so it counts
+     * as standing and is not one to make a second time, and whether the money moved needs a reader.
+     */
+    case Unknown = 'unknown';
 }

@@ -109,10 +109,6 @@ final class SubscriptionOverview extends AccountScreen
             // The next-invoice preview is the one live provider read on this screen. Only an active or
             // subscription-backed trialing state has a next invoice, so skip the call entirely for every other
             // state (it could only answer null) — and degrade it to a notice rather than 500 when it is made.
-            // On one line, and not a style choice -- do not fold it back. php-code-coverage 14
-            // counts the continuation line of a multi-line ternary as executable and never records it
-            // as hit, so this file measured 97.5% with `: null` as its only gap. Measured both ways on
-            // the same tests: folded 97.5%, one line 100.0%, with identical behavior.
             'preview' => $state->hasUpcomingInvoice() ? $this->orDegrade($this->upcomingInvoice(...)) : null,
             // The owner's credit balance, so the credit they earned is finally visible and its effect
             // explained. Null when they have none, so the card only shows when there is something to show.

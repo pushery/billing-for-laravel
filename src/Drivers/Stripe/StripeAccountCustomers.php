@@ -28,6 +28,10 @@ final readonly class StripeAccountCustomers
     public function __construct(private Repository $config) {}
 
     /**
+     * A restricted key of the account creates a customer only with the right {@see StripeAccountRight::CustomersWrite},
+     * which {@see StripeAccountSetup::missingRights()} asks for. An application that offers a bank transfer asks for it
+     * when it connects the account; without it Stripe refuses the creation with a permission error.
+     *
      * @param  array<string, string|int>  $metadata  values to keep with the customer, such as the shop and your own id
      * @return string the customer's id on the account, `cus_…`
      */
@@ -63,7 +67,9 @@ final readonly class StripeAccountCustomers
      * at $instructionsEmail, and waits 45 days for them. Without either address Stripe refuses the refund. Where the
      * refund stands arrives as an `AccountCustomerBalanceRefundChanged`. The balance reports the money leaving it as an
      * `AccountCustomerBalanceChanged` of type `return_initiated`, and coming back as `return_canceled` where the return
-     * is canceled.
+     * is canceled. The refund is one of the account's refunds, so a restricted key needs
+     * {@see StripeAccountRight::RefundsWrite} for it, and the movements of the balance arrive with the account's
+     * webhooks, which need no right of their own.
      *
      * @param  Money  $amount  what goes back, at most what the balance holds in that currency
      * @param  array<string, string|int>  $metadata  values to keep with the refund, which each report about it carries

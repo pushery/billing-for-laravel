@@ -34,4 +34,6 @@ return [
     'margin_scheme_note_works_of_art' => 'Kunstgegenstände/Sonderregelung',
     'margin_scheme_note_collectors_items' => 'Sammlungsstücke und Antiquitäten/Sonderregelung',
     'self_billed_note' => 'Gutschrift: vom Leistungsempfänger im Namen des Leistenden ausgestellt, nach vorheriger Vereinbarung.',
+    'late_interest' => 'Verzugszinsen auf die verspätete Zahlung von :amount für die Tage vom :from bis :to, :points Prozentpunkte über dem Basiszinssatz',
+    'late_payment_lump_sum' => 'Pauschale für die verspätete Zahlung von :amount',
 ];

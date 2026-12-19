@@ -21,6 +21,7 @@ use Pushery\Billing\Models\Concerns\StoresMomentsWithTheirOffset;
  * @property int $amount_minor
  * @property string $currency
  * @property int $transfer_reversal_minor
+ * @property ?int $transfer_reversal_short_minor
  * @property int $fee_refund_minor
  * @property string $idempotency_key
  * @property RefundAttemptStatus $status

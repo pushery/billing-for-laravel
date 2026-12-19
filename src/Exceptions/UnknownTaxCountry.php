@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Exceptions;
 
+use Pushery\Billing\Support\UntrustedValue;
 use RuntimeException;
 
 /**
@@ -68,30 +69,11 @@ final class UnknownTaxCountry extends RuntimeException
     public static function code(string $country): self
     {
         return new self(
-            "The tax country code '".self::readable($country)."' is not an assigned ISO 3166-1 alpha-2 ".
+            "The tax country code '".UntrustedValue::readable($country)."' is not an assigned ISO 3166-1 alpha-2 ".
             'country code, so no VAT treatment can be determined for it. It is refused rather than '.
             'zero-rated, because a zero here is indistinguishable from a legitimate supply outside the EU '.
             'VAT area and would under-declare VAT silently. Pass a two-letter ISO 3166-1 country code '.
             '(e.g. "DE", "US").'
         );
-    }
-
-    /**
-     * Render an untrusted value for inclusion in the message.
-     *
-     * The value reaching this class comes from request data, and the message does not stay in memory: the
-     * package persists exception messages into failure-reason columns and logs them. So it is stripped of
-     * control characters (which would forge line structure in a log) and bounded in length before it is
-     * embedded, rather than passed through because "it is only an error message".
-     */
-    private static function readable(string $value): string
-    {
-        $clean = preg_replace('/[^\P{C}]++/u', '', $value) ?? '';
-
-        if (trim($clean) === '') {
-            return $value === '' ? '(empty)' : '(blank)';
-        }
-
-        return mb_strlen($clean) > 32 ? mb_substr($clean, 0, 32).'…' : $clean;
     }
 }

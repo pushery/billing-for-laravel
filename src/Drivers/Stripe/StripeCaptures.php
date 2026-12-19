@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pushery\Billing\Drivers\Stripe;
 
 use Illuminate\Contracts\Config\Repository;
+use InvalidArgumentException;
 use Pushery\Billing\ValueObjects\CaptureResult;
 use Pushery\Billing\ValueObjects\Money;
 use Pushery\Billing\ValueObjects\PaymentAccount;
@@ -73,11 +74,17 @@ final readonly class StripeCaptures
             );
         }
 
+        $received = $this->received($intent);
+        $succeeded = $intent->status === PaymentIntent::STATUS_SUCCEEDED;
+
         return new CaptureResult(
-            successful: $intent->status === PaymentIntent::STATUS_SUCCEEDED,
+            successful: $succeeded,
             reference: $intent->id,
-            amount: $this->received($intent) ?? $amount,
+            // A capture Stripe made without an amount the package can read keeps the amount asked for, and says so
+            // rather than passing the request off as what Stripe took.
+            amount: $received ?? $amount,
             status: $intent->status,
+            unreadable: $succeeded && ! $received instanceof Money,
         );
     }
 
@@ -151,13 +158,18 @@ final readonly class StripeCaptures
     /** What the customer was charged, where the intent says it. */
     private function received(PaymentIntent $intent): ?Money
     {
-        $amount = $intent->amount_received;
+        $amount = $intent['amount_received'] ?? null;
+        $currency = $intent['currency'] ?? null;
 
-        if ($amount <= 0) {
+        if (! is_int($amount) || $amount <= 0 || ! is_string($currency)) {
             return null;
         }
 
-        return StripeAmount::toMoney($amount, $intent->currency);
+        try {
+            return StripeAmount::toMoney($amount, $currency);
+        } catch (InvalidArgumentException) {
+            return null;
+        }
     }
 
     /** Whether Stripe refused the request for this payment, rather than failing to answer or refusing the account. */

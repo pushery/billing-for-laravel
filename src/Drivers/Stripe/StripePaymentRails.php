@@ -6,6 +6,7 @@ namespace Pushery\Billing\Drivers\Stripe;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Config\Repository;
+use InvalidArgumentException;
 use Pushery\Billing\Contracts\CancelsPayments;
 use Pushery\Billing\Contracts\CapturesPayments;
 use Pushery\Billing\Contracts\PaymentRails;
@@ -42,6 +43,7 @@ use Stripe\PaymentIntent;
 use Stripe\Refund;
 use Stripe\StripeClient;
 use Stripe\TransferReversal;
+use UnexpectedValueException;
 
 /**
  * The Stripe implementation of the lower billing layer — it moves money and stores mandates through
@@ -276,7 +278,11 @@ final readonly class StripePaymentRails implements CancelsPayments, CapturesPaym
             );
         }
 
-        $successful = $refund->status === 'succeeded' || $refund->status === 'pending';
+        // Stripe makes a refund `pending`, `requires_action` or `succeeded`, and it pays out from each of them without the
+        // merchant: the refund of a bank transfer waits in `requires_action` until the customer names a bank account.
+        // Only `failed` and `canceled` end it, as refundsOf() reads them, and a refund reported as failed would invite
+        // a second one.
+        $successful = ! in_array($refund->status, ['failed', 'canceled'], true);
 
         return new RefundResult(
             successful: $successful,
@@ -290,7 +296,7 @@ final readonly class StripePaymentRails implements CancelsPayments, CapturesPaym
             transferReversed: $this->transferReversedIn($refund),
             // Deliberately absent here: see the field's own documentation. This lane can only learn the fee
             // refund as a cumulative total on the ApplicationFee, which is not this refund's figure once a
-            // second partial refund exists — and a number that is right until it quietly is not is worse
+            // second partial refund exists — and a number that is right until it is not is worse
             // than none at all.
             failureCode: $successful ? null : $refund->failure_reason ?? $refund->status,
         );
@@ -377,11 +383,17 @@ final readonly class StripePaymentRails implements CancelsPayments, CapturesPaym
             );
         }
 
+        $received = $this->receivedOf($intent);
+        $succeeded = $intent->status === PaymentIntent::STATUS_SUCCEEDED;
+
         return new CaptureResult(
-            successful: $intent->status === PaymentIntent::STATUS_SUCCEEDED,
+            successful: $succeeded,
             reference: $intent->id,
-            amount: $this->receivedOf($intent) ?? $amount,
+            // A capture Stripe made without an amount the package can read keeps the amount asked for, and says so
+            // rather than passing the request off as what Stripe took.
+            amount: $received ?? $amount,
             status: $intent->status,
+            unreadable: $succeeded && ! $received instanceof Money,
         );
     }
 
@@ -434,6 +446,11 @@ final readonly class StripePaymentRails implements CancelsPayments, CapturesPaym
      * The refund key goes into the fee refund's metadata as well as into its idempotency key. Stripe forgets an
      * idempotency key after a day, and a retry after that would give the fee back a second time; the metadata stays,
      * so a fee refund already made for the key is found and reported instead of made again.
+     *
+     * A fee or a fee refund whose amounts the package cannot read is refused rather than read as nothing to give back
+     * or as a figure Stripe did not state.
+     *
+     * @throws UnexpectedValueException where Stripe states the fee or a fee refund in a way the package cannot read
      */
     public function refundPlatformFee(string $chargeReference, Money $amount, string $refundKey): ?Money
     {
@@ -447,13 +464,22 @@ final readonly class StripePaymentRails implements CancelsPayments, CapturesPaym
 
         foreach ($this->stripe->applicationFees->allRefunds($fee->id, ['limit' => 100])->autoPagingIterator() as $made) {
             if (($made->metadata[self::FEE_REFUND_KEY] ?? null) === $refundKey) {
-                return new Money((int) $made->amount, strtoupper((string) $made->currency));
+                return $this->statedMoney($made['amount'] ?? null, $made['currency'] ?? null)
+                    ?? throw new UnexpectedValueException("Stripe answered fee refund {$made->id} without an amount and a currency the package can read.");
             }
+        }
+
+        $held = $fee['amount'] ?? null;
+        // A refunded figure the fee leaves out counts as none; one it states has to be a whole number.
+        $givenBack = $fee['amount_refunded'] ?? 0;
+
+        if (! is_int($held) || ! is_int($givenBack)) {
+            throw new UnexpectedValueException("Stripe answered application fee {$fee->id} without an amount and an amount refunded the package can read.");
         }
 
         // Never more than the fee still holds. Stripe refuses more, and the refusal would take the part that can
         // come back down with it.
-        $give = min(StripeAmount::of($amount), (int) $fee->amount - (int) ($fee->amount_refunded ?? 0));
+        $give = min(StripeAmount::of($amount), $held - $givenBack);
 
         if ($give <= 0) {
             return new Money(0, $amount->currency);
@@ -465,7 +491,8 @@ final readonly class StripePaymentRails implements CancelsPayments, CapturesPaym
             ['idempotency_key' => 'fee-refund:'.$refundKey],
         );
 
-        return new Money((int) $refund->amount, strtoupper((string) $refund->currency));
+        return $this->statedMoney($refund['amount'] ?? null, $refund['currency'] ?? null)
+            ?? throw new UnexpectedValueException("Stripe answered fee refund {$refund->id} without an amount and a currency the package can read.");
     }
 
     /**
@@ -473,7 +500,9 @@ final readonly class StripePaymentRails implements CancelsPayments, CapturesPaym
      * its `created`.
      *
      * `succeeded` reads as refunded, `failed` and `canceled` as they are, and `pending` and `requires_action` as
-     * pending, as does a status Stripe adds later: a refund that may still pay out is not one to make a second time.
+     * pending. A status Stripe adds later reads as unknown, with Stripe's word beside it, and stands: a refund that may
+     * still pay out is not one to make a second time. A refund whose amount or currency cannot be read has no amount
+     * and stays in the list, so it does not end the reading of the refunds beside it.
      *
      * @return list<RefundState>
      */
@@ -489,13 +518,15 @@ final readonly class StripePaymentRails implements CancelsPayments, CapturesPaym
                 reference: $refund->id,
                 key: is_string($key) && $key !== '' ? $key : null,
                 status: match ($refund->status) {
+                    'pending', 'requires_action' => RefundStatus::Pending,
                     'succeeded' => RefundStatus::Refunded,
                     'failed' => RefundStatus::Failed,
                     'canceled' => RefundStatus::Canceled,
-                    default => RefundStatus::Pending,
+                    default => RefundStatus::Unknown,
                 },
-                amount: new Money((int) $refund->amount, strtoupper((string) $refund->currency)),
+                amount: $this->statedMoney($refund['amount'] ?? null, $refund['currency'] ?? null),
                 madeAt: is_int($created) ? CarbonImmutable::createFromTimestamp($created, 'UTC') : null,
+                providerStatus: is_string($refund->status) && $refund->status !== '' ? $refund->status : null,
             );
         }
 
@@ -504,18 +535,39 @@ final readonly class StripePaymentRails implements CancelsPayments, CapturesPaym
 
     /**
      * What is left to refund of the payment: what Stripe captured of its charge, less what it refunded. Null while
-     * the payment has no paid charge.
+     * the payment has no paid charge. A charge whose paid flag, amounts or currency cannot be read is refused rather
+     * than read as unpaid or as nothing left to refund, which would send a refund to nothing.
+     *
+     * @throws UnexpectedValueException where Stripe states the charge in a way the package cannot read
      */
     public function refundableOf(string $chargeReference): ?Money
     {
         $intent = $this->stripe->paymentIntents->retrieve($this->paymentIntentFor($chargeReference), ['expand' => ['latest_charge']]);
         $charge = $intent->latest_charge ?? null;
 
-        if (! $charge instanceof Charge || ! $charge->paid) {
+        if (! $charge instanceof Charge) {
             return null;
         }
 
-        return new Money(max(0, (int) $charge->amount_captured - (int) $charge->amount_refunded), strtoupper((string) $charge->currency));
+        $paid = $charge['paid'] ?? null;
+
+        if (! is_bool($paid)) {
+            throw new UnexpectedValueException("Stripe answered charge {$charge->id} without a paid flag the package can read.");
+        }
+
+        if (! $paid) {
+            return null;
+        }
+
+        $captured = $charge['amount_captured'] ?? null;
+        $refunded = $charge['amount_refunded'] ?? null;
+        $left = is_int($captured) && is_int($refunded) ? $this->statedMoney(max(0, $captured - $refunded), $charge['currency'] ?? null) : null;
+
+        if (! $left instanceof Money) {
+            throw new UnexpectedValueException("Stripe answered charge {$charge->id} without an amount captured, an amount refunded and a currency the package can read.");
+        }
+
+        return $left;
     }
 
     /**
@@ -603,13 +655,38 @@ final readonly class StripePaymentRails implements CancelsPayments, CapturesPaym
     /** What the customer was charged, where the intent says it. */
     private function receivedOf(PaymentIntent $intent): ?Money
     {
-        $amount = $intent->amount_received;
+        $amount = $intent['amount_received'] ?? null;
+        $currency = $intent['currency'] ?? null;
 
-        if ($amount <= 0) {
+        if (! is_int($amount) || $amount <= 0 || ! is_string($currency)) {
             return null;
         }
 
-        return StripeAmount::toMoney($amount, $intent->currency);
+        try {
+            return StripeAmount::toMoney($amount, $currency);
+        } catch (InvalidArgumentException) {
+            return null;
+        }
+    }
+
+    /**
+     * An amount in Stripe's smallest unit and its currency as an object states them, or null where either cannot be
+     * read: an amount that is no whole number, or a currency the package cannot make money of.
+     *
+     * @param  mixed  $amount  the field as Stripe's object hands it over, whose type this method is the one to check
+     * @param  mixed  $currency  the field as Stripe's object hands it over, whose type this method is the one to check
+     */
+    private function statedMoney(mixed $amount, mixed $currency): ?Money
+    {
+        if (! is_int($amount) || ! is_string($currency)) {
+            return null;
+        }
+
+        try {
+            return new Money($amount, strtoupper($currency));
+        } catch (InvalidArgumentException) {
+            return null;
+        }
     }
 
     /** Whether Stripe refused the request for this payment, rather than failing to answer or refusing the account. */

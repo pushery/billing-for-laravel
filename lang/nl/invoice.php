@@ -34,4 +34,6 @@ return [
     'margin_scheme_note_works_of_art' => 'Margeregeling — kunstvoorwerpen',
     'margin_scheme_note_collectors_items' => 'Margeregeling — voorwerpen voor verzamelingen en antiquiteiten',
     'self_billed_note' => 'Self-billing: opgesteld door de afnemer namens de leverancier, op grond van een voorafgaande afspraak.',
+    'late_interest' => 'Vertragingsrente over de te late betaling van :amount voor de dagen van :from tot en met :to, :points procentpunt boven de basisrente',
+    'late_payment_lump_sum' => 'Forfaitaire vergoeding voor de te late betaling van :amount',
 ];

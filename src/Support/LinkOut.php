@@ -8,7 +8,7 @@ use Illuminate\Contracts\Config\Repository;
 
 /**
  * The external-billing "link-out" surface for a No-/external-Merchant-of-Record mode. When a consumer runs
- * billing through an external MoR — an app store's subscription management, a Lane/Fuel external portal —
+ * billing through an external MoR — an app store's subscription management, a portal of the platform's own —
  * `config('billing.link_out')` holds that portal's URL, and the account hub links out to it instead of
  * offering in-app checkout (which would move money the external MoR, not this app, is the merchant of
  * record for).

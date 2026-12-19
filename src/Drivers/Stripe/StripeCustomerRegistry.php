@@ -86,7 +86,8 @@ final readonly class StripeCustomerRegistry implements CustomerRegistry
             ],
         ]));
 
-        $billable->forceFill([$this->column() => $customer->id])->save();
+        $billable->setAttribute($this->column(), $customer->id);
+        $billable->save();
 
         return $customer->id;
     }
@@ -117,7 +118,8 @@ final readonly class StripeCustomerRegistry implements CustomerRegistry
             // Already gone at Stripe. The local reference still has to go.
         }
 
-        $billable->forceFill([$this->column() => null])->save();
+        $billable->setAttribute($this->column(), null);
+        $billable->save();
     }
 
     private function column(): string

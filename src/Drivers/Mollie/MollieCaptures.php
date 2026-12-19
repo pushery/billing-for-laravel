@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Drivers\Mollie;
 
-use Mollie\Api\Exceptions\ApiException;
 use Mollie\Api\Exceptions\RequestException;
 use Mollie\Api\Http\Requests\CreatePaymentCaptureRequest;
 use Mollie\Api\Http\Requests\ReleasePaymentAuthorizationRequest;
@@ -63,7 +62,7 @@ final readonly class MollieCaptures
                 reference: '',
                 amount: $amount,
                 failureCode: (string) $status,
-                failureMessage: $refusal instanceof ApiException ? $refusal->getPlainMessage() : $refusal->getMessage(),
+                failureMessage: MollieValue::detail($refusal),
             );
         } finally {
             // Whichever way the call ends, so a key never goes out with the next request of the same client.
@@ -79,6 +78,7 @@ final readonly class MollieCaptures
             amount: $capture instanceof Capture && isset($capture->amount) ? MollieAmount::fromResource($capture->amount) : $amount,
             status: $status,
             failureCode: $status === 'failed' ? $status : null,
+            unreadable: ! $capture instanceof Capture,
         );
     }
 
@@ -101,7 +101,7 @@ final readonly class MollieCaptures
                 $paymentReference,
                 canceled: false,
                 failureCode: (string) $status,
-                failureMessage: $refusal instanceof ApiException ? $refusal->getPlainMessage() : $refusal->getMessage(),
+                failureMessage: MollieValue::detail($refusal),
             );
         }
 

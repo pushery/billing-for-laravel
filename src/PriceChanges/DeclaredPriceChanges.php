@@ -17,6 +17,11 @@ use Pushery\Billing\ValueObjects\Money;
  * shorter than its kind needs, a tier the catalog does not price, a meter the tier does not have, a price that is not a
  * positive amount, a day that is not a day, a text with no English. A refused change is announced to nobody and changes no
  * price.
+ *
+ * Besides `plan` and `metered`, a change can be of a kind the application names itself, one whose notice
+ * `billing.price_changes.notice_months` sets under that name. Such a change prices nothing: it names the tiers whose
+ * subscriptions it reaches under `tiers`, and the application, which puts that price on its own lines, asks
+ * {@see PriceChanges::holdsFrom()} for the day it holds from.
  */
 final readonly class DeclaredPriceChanges
 {
@@ -86,10 +91,18 @@ final readonly class DeclaredPriceChanges
         $change = is_array($declared) ? $declared : [];
         $problems = [];
 
-        $kind = PriceChangeKind::tryFrom(is_string($change['kind'] ?? null) ? $change['kind'] : '');
+        // The kind's name as declared: plan, metered, or a name the application gives a kind of its own, whose notice
+        // is set under that name and which is read as PriceChangeKind::Own.
+        $name = is_string($change['kind'] ?? null) ? $change['kind'] : '';
+        $notices = $this->config->get('billing.price_changes.notice_months');
+        $kind = match ($name) {
+            PriceChangeKind::Plan->value => PriceChangeKind::Plan,
+            PriceChangeKind::Metered->value => PriceChangeKind::Metered,
+            default => $name !== '' && is_array($notices) && array_key_exists($name, $notices) ? PriceChangeKind::Own : null,
+        };
 
         if (! $kind instanceof PriceChangeKind) {
-            $problems[] = 'kind must be one of: '.implode(', ', array_map(static fn (PriceChangeKind $case): string => $case->value, PriceChangeKind::cases()));
+            $problems[] = 'kind must be one of: plan, metered, or a kind of your own whose notice billing.price_changes.notice_months sets';
         }
 
         $announceOn = $this->day($change['announce_on'] ?? null);
@@ -103,10 +116,10 @@ final readonly class DeclaredPriceChanges
             $problems[] = 'effective_on must be a day, written as YYYY-MM-DD';
         }
 
-        $months = $kind instanceof PriceChangeKind ? $this->config->get('billing.price_changes.notice_months.'.$kind->value) : null;
+        $months = $kind instanceof PriceChangeKind ? KeyedConfig::setting($this->config, 'billing.price_changes.notice_months', $name) : null;
 
         if ($kind instanceof PriceChangeKind && (! is_int($months) || $months < 0)) {
-            $problems[] = "billing.price_changes.notice_months.{$kind->value} must be a number of months";
+            $problems[] = "billing.price_changes.notice_months.{$name} must be a number of months";
         }
 
         if ($announceOn instanceof CarbonImmutable && $effectiveOn instanceof CarbonImmutable && is_int($months) && $months >= 0) {
@@ -118,16 +131,70 @@ final readonly class DeclaredPriceChanges
             }
         }
 
-        // A change of a meter's price names its prices by tier and meter, every other kind by tier.
-        $prices = $kind === PriceChangeKind::Metered ? [] : $this->prices($change['prices'] ?? null, $problems);
+        // A change of a tier's base price names its prices by tier, a change of a meter's price by tier and meter, and a
+        // change of the application's own kind no price but its tiers. A change of an unknown kind is read for the prices
+        // it names as a change of a base price.
+        $prices = $kind === PriceChangeKind::Plan || ($kind === null && array_key_exists('prices', $change)) ? $this->prices($change['prices'] ?? null, $problems) : [];
         $meterPrices = $kind === PriceChangeKind::Metered ? $this->meterPrices($change['prices'] ?? null, $problems) : [];
+        $tiers = $kind === PriceChangeKind::Own ? $this->ownTiers($change, $name, $problems) : [];
+
+        if ($kind instanceof PriceChangeKind && $kind !== PriceChangeKind::Own && array_key_exists('tiers', $change)) {
+            $problems[] = "tiers is for a kind of your own; a change of kind {$name} reaches the tiers its prices name";
+        }
+
         $texts = $this->texts($change['text'] ?? null, $problems);
 
         if ($problems !== [] || ! $kind instanceof PriceChangeKind || ! $announceOn instanceof CarbonImmutable || ! $effectiveOn instanceof CarbonImmutable || ! is_int($months)) {
             return array_map(static fn (string $problem): string => "billing.price_changes.changes.{$key}: {$problem}", $problems);
         }
 
-        return new PriceChange($key, $kind, $announceOn, $effectiveOn, $months, $prices, $texts, $meterPrices);
+        return new PriceChange($key, $kind, $announceOn, $effectiveOn, $months, $prices, $texts, $meterPrices, $tiers);
+    }
+
+    /**
+     * The tiers whose subscriptions a change of the application's own kind reaches. Such a change names no price, because
+     * the application puts it on its own lines, so it names its tiers instead.
+     *
+     * @param  array<array-key, mixed>  $change  the change as the config declares it
+     * @param  list<string>  $problems
+     *
+     * @param-out  list<string>  $problems
+     *
+     * @return list<string>
+     */
+    private function ownTiers(array $change, string $kind, array &$problems): array
+    {
+        if (array_key_exists('prices', $change)) {
+            $problems[] = "a change of kind {$kind} names no prices, because the application prices it itself";
+        }
+
+        $declared = $change['tiers'] ?? null;
+
+        if (! is_array($declared) || $declared === []) {
+            $problems[] = 'tiers must name at least one tier whose subscriptions the change reaches';
+
+            return [];
+        }
+
+        $tiers = [];
+
+        foreach ($declared as $tier) {
+            if (! is_string($tier)) {
+                $problems[] = 'tiers must name each tier by its key';
+
+                continue;
+            }
+
+            if (! is_array(KeyedConfig::setting($this->config, 'billing.tiers', $tier))) {
+                $problems[] = "tier '{$tier}' is not a tier of the catalog";
+
+                continue;
+            }
+
+            $tiers[] = $tier;
+        }
+
+        return array_values(array_unique($tiers));
     }
 
     /**

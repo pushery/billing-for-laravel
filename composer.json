@@ -27,7 +27,7 @@
     "homepage": "https://github.com/pushery/billing-for-laravel",
     "authors": [
         {
-            "name": "Pushery",
+            "name": "PUSHERY",
             "homepage": "https://www.pushery.com"
         }
     ],
@@ -81,7 +81,7 @@
     "require-dev": {
         "fakerphp/faker": "^1.24",
         "horstoeko/zugferd": "^1.0",
-        "larastan/larastan": "3.12.2",
+        "larastan/larastan": "3.15.0",
         "laravel/ai": "^1.0",
         "laravel/boost": "^2.10.0",
         "laravel/mcp": "^1.0.1",
@@ -96,16 +96,16 @@
         "pestphp/pest-plugin-browser": "^5.2",
         "pestphp/pest-plugin-evals": "^5.1",
         "pestphp/pest-plugin-laravel": "^5.0",
-        "pestphp/pest-plugin-phpstan": "5.2.1",
-        "pestphp/pest-plugin-type-coverage": "^5.1.1",
-        "phpstan/phpstan": "2.3.6",
+        "pestphp/pest-plugin-phpstan": "5.3.1",
+        "pestphp/pest-plugin-type-coverage": "^5.1.2",
+        "phpstan/phpstan": "2.3.7",
         "phpstan/phpstan-deprecation-rules": "^2.0.5",
-        "pushery/sqlens-for-laravel": "^0.38.0",
-        "pushery/wirekit": "^2.74.1",
-        "rector/rector": "2.8.5",
+        "pushery/sqlens-for-laravel": "^0.41.1",
+        "pushery/wirekit": "^2.75.1",
+        "rector/rector": "2.9.2",
         "setasign/fpdf": "^1.8.2",
         "smalot/pdfparser": "^2.0",
-        "spaze/phpstan-disallowed-calls": "4.14.0",
+        "spaze/phpstan-disallowed-calls": "4.15.1",
         "symfony/yaml": "^7.4.17 || ^8.1.5"
     },
     "suggest": {
@@ -127,6 +127,27 @@
         "process-timeout": 0,
         "allow-plugins": {
             "pestphp/pest-plugin": true
+        },
+        "policy": {
+            "cooldown": {
+                "period": "7 days",
+                "ignore": {
+                    "pushery/*": "Packages of this vendor are taken on the day they are released.",
+                    "laravel/mcp": "The Laravel AI stack is followed release by release.",
+                    "laravel/ai": "The Laravel AI stack is followed release by release.",
+                    "laravel/boost": "The Laravel AI stack is followed release by release.",
+                    "laravel/roster": "laravel/boost requires releases of it that are younger than the cooldown.",
+                    "symfony/error-handler": "The security advisories of 2026-12-16 cover every release before the fixes that appeared that day, which stay inside the cooldown until 2026-12-23.",
+                    "symfony/http-foundation": "The security advisories of 2026-12-16 cover every release before the fixes that appeared that day, which stay inside the cooldown until 2026-12-23.",
+                    "symfony/http-kernel": "The security advisories of 2026-12-16 cover every release before the fixes that appeared that day, which stay inside the cooldown until 2026-12-23.",
+                    "symfony/mailer": "The security advisories of 2026-12-16 cover every release before the fixes that appeared that day, which stay inside the cooldown until 2026-12-23.",
+                    "symfony/mime": "The security advisories of 2026-12-16 cover every release before the fixes that appeared that day, which stay inside the cooldown until 2026-12-23.",
+                    "symfony/routing": "The security advisories of 2026-12-16 cover every release before the fixes that appeared that day, which stay inside the cooldown until 2026-12-23.",
+                    "symfony/validator": "The security advisories of 2026-12-16 cover every release before the fixes that appeared that day, which stay inside the cooldown until 2026-12-23.",
+                    "guzzlehttp/guzzle": "The security advisory of 2026-12-17 covers every release before the fixes that appeared that day, which stay inside the cooldown until 2026-12-24.",
+                    "guzzlehttp/psr7": "guzzlehttp/guzzle 7.19.1 and 8.8.1 require releases of it that are younger than the cooldown."
+                }
+            }
         }
     },
     "extra": {

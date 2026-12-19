@@ -20,7 +20,7 @@ use Pushery\Billing\ValueObjects\UsageDrift;
  * Asks the provider what it actually recorded, and compares it with what we believe we sent.
  *
  * Usage reporting works — and that is exactly the problem it hides. The local ledger and the provider's
- * meter are two separate sources of truth, and they drift quietly: a report accepted on our side that never
+ * meter are two separate sources of truth, and they drift apart: a report accepted on our side that never
  * arrived, an event the provider dropped, a meter that stopped rating. Nothing throws. The customer
  * gets an invoice built on a number nobody checked, and the first person to notice is them.
  *
@@ -102,7 +102,7 @@ final readonly class UsageReconciler
         $alarm = new UsageBacklogStalled(
             pendingRollups: $pending->count(),
             pendingUnits: $pending->sum(fn (UsageEvent $event): int => $event->quantity),
-            oldestRecordedAt: $oldest->created_at,
+            oldestRecordedAt: Carbon::instance($oldest->created_at),
             stalledHours: $age,
         );
 
@@ -202,7 +202,7 @@ final readonly class UsageReconciler
     }
 
     /**
-     * The owner the reported usage stands in the name of, the one the flusher billed it to.
+     * The owner the reported usage belongs to, the one the flusher billed it to.
      *
      * @param  mixed  $ownerId  the key of the owner, of whatever type the owner model keys on
      */

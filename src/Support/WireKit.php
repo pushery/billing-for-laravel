@@ -25,7 +25,7 @@ final class WireKit
      * constraint, which the lane with the lowest dependencies installs. It moves with that constraint, and a test holds
      * the two together.
      */
-    public const string MINIMUM = '2.74.1'; // renovate: datasource=packagist depName=pushery/wirekit
+    public const string MINIMUM = '2.75.1'; // renovate: datasource=packagist depName=pushery/wirekit
 
     public static function active(): bool
     {

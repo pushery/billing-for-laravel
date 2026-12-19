@@ -131,7 +131,7 @@ final readonly class ContentGrants
      *
      * No money, so no supply and no document. No contract, so no right of withdrawal and no gate — asking
      * for declarations here would be asking somebody to waive a right they never acquired. Both of those are
-     * asserted in tests rather than left as a remark, because a comp quietly joining the receipt or consent
+     * asserted in tests rather than left as a remark, because a comp joining the receipt or consent
      * pipeline later is precisely the kind of drift nobody notices until an auditor does.
      */
     public function comp(
@@ -361,7 +361,7 @@ final readonly class ContentGrants
             $raced = $this->existingGrant($owner, $content, $merchant, locking: true);
 
             // Re-thrown rather than papered over: if the row is not there after a uniqueness violation, some
-            // other constraint fired, and quietly returning something plausible would hide a real defect
+            // other constraint fired, and returning something plausible would hide a real defect
             // behind a retry-handling path.
             if (! $raced instanceof AccessGrant) {
                 throw $collision;
@@ -411,7 +411,7 @@ final readonly class ContentGrants
      * renews the row instead of writing another. What the row said until now goes to the audit log first, so the
      * earlier sale and how it ended stay on record: nothing is deleted, it moves to the ledger that keeps it.
      *
-     * @param  array<string, mixed>  $attributes
+     * @param  array<model-property<AccessGrant>, mixed>  $attributes
      */
     private function renew(AccessGrant $grant, Model $owner, array $attributes): AccessGrant
     {

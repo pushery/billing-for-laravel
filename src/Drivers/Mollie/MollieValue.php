@@ -6,6 +6,7 @@ namespace Pushery\Billing\Drivers\Mollie;
 
 use BackedEnum;
 use Carbon\CarbonImmutable;
+use Mollie\Api\Exceptions\RequestException;
 use Mollie\Api\Types\MandateMethod;
 use ReflectionClass;
 use Throwable;
@@ -20,7 +21,7 @@ use Throwable;
  *
  * So the driver writes the string, which every request of either version accepts, and reads whatever arrives
  * through {@see self::of()}. Comparing a version 4 status with a string directly is never an error, only never
- * equal: a check written that way stays green and quietly stops matching.
+ * equal: a check written that way stays green and stops matching.
  *
  * The same split runs through the shapes the SDK hands back: `mixed` from `send()` and plain objects on
  * version 3, typed resources on version 4. The readers for those live here as well, so the driver asks one
@@ -70,6 +71,20 @@ final readonly class MollieValue
     public static function id(mixed $id): string
     {
         return is_scalar($id) ? (string) $id : '';
+    }
+
+    /**
+     * Mollie's own words for a refused request: the `detail` of its answer, or null where the answer names none.
+     *
+     * Both major versions of the SDK keep the answer on the exception and decode it while they build it, and
+     * both write the exception's message around it, with the status and the title in front. A consumer that
+     * hands the provider's words on gets Mollie's sentence alone.
+     */
+    public static function detail(RequestException $refusal): ?string
+    {
+        $detail = $refusal->getResponse()->json()->detail ?? null;
+
+        return is_string($detail) && $detail !== '' ? $detail : null;
     }
 
     /**

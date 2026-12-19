@@ -12,7 +12,8 @@ use Pushery\Billing\ValueObjects\Money;
 /**
  * One declared change of a price, as `billing.price_changes.changes` declares it: the kind of price, the day it is
  * announced on, the day it takes effect, the new price of each tier it changes and what changes in the words the
- * announcement says it in.
+ * announcement says it in. A change of the application's own kind changes no price the package bills, and names the
+ * tiers it reaches instead.
  *
  * Days are midnight UTC. The notice is counted in full calendar months: the month an announcement falls into is begun
  * and never counts, so a change announced on 22 October with one month of notice takes effect on 1 December at the
@@ -25,6 +26,7 @@ final readonly class PriceChange
      * @param  array<string, string>  $texts  what changes, by language, English among them
      * @param  array<string, array<string, Money>>  $meterPrices  the new price per package of each meter a change of kind
      *                                                            `metered` names, by tier key and meter key
+     * @param  list<string>  $ownTiers  the tiers whose subscriptions a change of the application's own kind reaches
      */
     public function __construct(
         public string $key,
@@ -35,6 +37,7 @@ final readonly class PriceChange
         private array $prices,
         private array $texts,
         private array $meterPrices = [],
+        private array $ownTiers = [],
     ) {}
 
     /** The new base price of the tier, or null where the change leaves the tier's base price as it is. */
@@ -50,13 +53,14 @@ final readonly class PriceChange
     }
 
     /**
-     * The keys of the tiers the change gives a new price, for their base or for a meter.
+     * The keys of the tiers the change reaches: those it gives a new price, for their base or for a meter, and for a change
+     * of the application's own kind those it names.
      *
      * @return list<string>
      */
     public function tiers(): array
     {
-        return array_values(array_unique([...array_keys($this->prices), ...array_keys($this->meterPrices)]));
+        return array_values(array_unique([...array_keys($this->prices), ...array_keys($this->meterPrices), ...$this->ownTiers]));
     }
 
     /**

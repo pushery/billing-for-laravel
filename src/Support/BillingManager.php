@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Support;
 
+use Illuminate\Container\Container;
 use Illuminate\Contracts\Config\Repository;
 use Pushery\Billing\Contracts\BillingDriver;
 use Pushery\Billing\Contracts\EnabledPaymentMethods;
@@ -43,7 +44,18 @@ final class BillingManager
     /** @var array<string, callable(PaymentAccount): EnabledPaymentMethods> */
     private array $accountPaymentMethodFactories = [];
 
-    public function __construct(private readonly Repository $config) {}
+    /**
+     * @param  Repository|null  $config  the configuration to read, or null to read the one of the container at the
+     *                                   moment of each question. The container keeps one manager for the life of the
+     *                                   process, and under Octane every request has a configuration of its own.
+     */
+    public function __construct(private readonly ?Repository $config = null) {}
+
+    /** The configuration a question is answered from. */
+    private function config(): Repository
+    {
+        return $this->config ?? Container::getInstance()->make(Repository::class);
+    }
 
     /** Register a driver factory under a name (e.g. "stripe"). */
     public function extend(string $name, callable $factory): void
@@ -126,13 +138,13 @@ final class BillingManager
      */
     public function paymentsOnly(): bool
     {
-        return $this->config->get('billing.mode') === 'payments';
+        return $this->config()->get('billing.mode') === 'payments';
     }
 
     /** Whether billing is enabled (the master switch). */
     public function enabled(): bool
     {
-        return (bool) $this->config->get('billing.enabled', true);
+        return (bool) $this->config()->get('billing.enabled', true);
     }
 
     /**
@@ -277,7 +289,7 @@ final class BillingManager
     /** Whether the marketplace path is switched on (the single, authoritative key). */
     public function marketplaceEnabled(): bool
     {
-        return (bool) $this->config->get('billing.marketplace.enabled', false);
+        return (bool) $this->config()->get('billing.marketplace.enabled', false);
     }
 
     /**
@@ -306,7 +318,7 @@ final class BillingManager
 
     private function defaultDriver(): string
     {
-        $default = $this->config->get('billing.default', 'stripe');
+        $default = $this->config()->get('billing.default', 'stripe');
 
         return is_string($default) ? $default : 'stripe';
     }

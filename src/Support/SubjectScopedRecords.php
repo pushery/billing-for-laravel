@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Support;
 
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
@@ -129,7 +130,7 @@ final readonly class SubjectScopedRecords
      *
      * @return array<string, int> table => rows unlinked
      */
-    public function unlink(ErasureAxis $axis, Model $subject, Carbon $at, ?string $key = null): array
+    public function unlink(ErasureAxis $axis, Model $subject, CarbonInterface $at, ?string $key = null): array
     {
         $unlinked = [];
         // One key for this person, the same in every table that keeps one, and drawn at random so that it leads

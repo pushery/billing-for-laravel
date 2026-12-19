@@ -12,6 +12,7 @@ use Pushery\Billing\Catalogs\MeterCatalog;
 use Pushery\Billing\Consumer\WithdrawalConsentLedger;
 use Pushery\Billing\Contracts\AddressesTrialReminders;
 use Pushery\Billing\Contracts\DunningNotifier;
+use Pushery\Billing\Contracts\MakesTrialReminders;
 use Pushery\Billing\Contracts\MandateNotifier;
 use Pushery\Billing\Contracts\PaymentActionAmountNotifier;
 use Pushery\Billing\Contracts\PaymentMethodNotifier;
@@ -115,7 +116,8 @@ final class LaravelDunningNotifier implements DunningNotifier, MandateNotifier, 
      * The reminder names the charge that follows the trial where the driver can preview it, and the day it is collected
      * in the owner's zone, as it names the end of the trial. Where the application binds `AddressesTrialReminders`, it
      * goes to the recipients that names, in the language it names, and its button still follows the owner's payment
-     * method, since the recipients act for the owner.
+     * method, since the recipients act for the owner. Where the application binds `MakesTrialReminders`, the reminder is
+     * the notification that makes, sent to the same recipients in the same language.
      */
     public function trialEnding(Model $owner, DateTimeInterface $endsAt): void
     {
@@ -123,15 +125,18 @@ final class LaravelDunningNotifier implements DunningNotifier, MandateNotifier, 
         $charge = $container->make(FirstChargePreview::class)->for($owner);
         $trialEndsAt = OwnersZone::of($owner, $endsAt);
         $firstCharge = $charge instanceof UpcomingInvoicePreview ? new UpcomingInvoicePreview(OwnersZone::of($owner, $charge->date), $charge->amount) : null;
+        $made = $container->bound(MakesTrialReminders::class)
+            ? $container->make(MakesTrialReminders::class)->reminder($owner, $trialEndsAt, $firstCharge, TrialCallouts::hasPaymentMethod($owner))
+            : null;
 
         if (! $container->bound(AddressesTrialReminders::class)) {
-            Notification::send($owner, new TrialEndingNotification($trialEndsAt, $firstCharge));
+            Notification::send($owner, $made ?? new TrialEndingNotification($trialEndsAt, $firstCharge));
 
             return;
         }
 
         $audience = $container->make(AddressesTrialReminders::class);
-        $notification = new TrialEndingNotification($trialEndsAt, $firstCharge, TrialCallouts::hasPaymentMethod($owner));
+        $notification = $made ?? new TrialEndingNotification($trialEndsAt, $firstCharge, TrialCallouts::hasPaymentMethod($owner));
         $locale = $audience->locale($owner);
 
         if ($locale !== null) {

@@ -18,7 +18,8 @@ final readonly class PaymentChargeback
 {
     /**
      * @param  string  $reference  the provider's id of the chargeback or the dispute
-     * @param  Money  $amount  what the customer's bank took back with it
+     * @param  ?Money  $amount  what the customer's bank took back with it, null where the provider's amount cannot be
+     *                          read: such a chargeback is listed rather than left out, and the payment's status counts it
      * @param  ?CarbonImmutable  $bookedAt  when the provider booked it, where the provider names a time
      * @param  ?string  $reasonCode  the provider's code for the reason, such as Mollie's `AC04` or Stripe's `fraudulent`
      * @param  ?string  $reason  the provider's description of the reason, where it gives one
@@ -28,7 +29,7 @@ final readonly class PaymentChargeback
      */
     public function __construct(
         public string $reference,
-        public Money $amount,
+        public ?Money $amount,
         public ChargebackOutcome $outcome,
         public ?CarbonImmutable $bookedAt = null,
         public ?string $reasonCode = null,

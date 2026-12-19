@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pushery\Billing\Events;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
 use Illuminate\Queue\SerializesModels;
 use Pushery\Billing\Enums\BalanceRenewalRefusal;
 use Pushery\Billing\Models\Subscription;
@@ -18,8 +19,11 @@ use Pushery\Billing\ValueObjects\Money;
  * balance covers it before the window runs out. Announced on the first refusal only; the reminders inside the window
  * are `PaymentReminderDue`, as for any subscription in arrears. Without `$retryAt` the subscription has ended, at the
  * end of the last period it paid for.
+ *
+ * Raised inside a transaction, it reaches its listeners when that transaction commits, the outermost one
+ * included: a listener reads what has been written, and a run that rolls back raises nothing.
  */
-final readonly class BalanceSubscriptionNotRenewed implements BillingDomainEvent
+final readonly class BalanceSubscriptionNotRenewed implements BillingDomainEvent, ShouldDispatchAfterCommit
 {
     use SerializesModels;
 

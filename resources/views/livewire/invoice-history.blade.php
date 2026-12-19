@@ -26,7 +26,7 @@
                         </div>
                         @if ($invoice->isDownloadable())
                             <a href="{{ route('billing.account.invoice-download', $invoice->id) }}"
-                                class="inline-flex shrink-0 rounded-lg px-3 py-1.5 text-sm font-medium bg-gray-200 text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
+                                class="inline-flex items-center shrink-0 rounded-lg px-3 py-1.5 pointer-coarse:min-h-11 text-sm font-medium bg-gray-200 text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
                                 {{ __('billing::account.invoices.download') }}
                             </a>
                         @endif
@@ -60,7 +60,7 @@
                                     {{-- A plain href to a dedicated, bookmarkable route — works without JS,
                                          and the route owner-checks the id before streaming anything. --}}
                                     <a href="{{ route('billing.account.invoice-download', $invoice->id) }}"
-                                        class="inline-flex rounded-lg px-3 py-1.5 text-sm font-medium bg-gray-200 text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
+                                        class="inline-flex items-center rounded-lg px-3 py-1.5 pointer-coarse:min-h-11 text-sm font-medium bg-gray-200 text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
                                         {{ __('billing::account.invoices.download') }}
                                     </a>
                                 @endif
@@ -74,7 +74,7 @@
                 {{-- Widen the read to pull older invoices, up to the provider's cap. --}}
                 <div class="border-t border-gray-200 p-4 text-center dark:border-gray-800">
                     <button type="button" wire:click="loadOlder"
-                        class="rounded-lg px-4 py-2 text-sm font-medium bg-gray-200 text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
+                        class="rounded-lg px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium bg-gray-200 text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
                         {{ __('billing::account.invoices.load_older') }}
                     </button>
                 </div>

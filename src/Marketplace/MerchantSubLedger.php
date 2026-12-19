@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Marketplace;
 
+use Carbon\CarbonInterface;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -27,7 +28,7 @@ use Pushery\Billing\ValueObjects\Money;
  * This is the distinction the whole class turns on. Withholding a settlement to pay down a debt changes what
  * the merchant receives; it does not change what they earned. The settlement document still states its full
  * amount, the tax base is untouched, and no correcting document is due — the money went to the debt
- * instead of to the bank. Treating an offset as a reduction would quietly turn a collection into a tax
+ * instead of to the bank. Treating an offset as a reduction would turn a collection into a tax
  * correction, understating the platform's own turnover by the same amount, and the documents would still all
  * look right.
  *
@@ -117,7 +118,7 @@ final readonly class MerchantSubLedger
      *
      * @return list<MerchantBalance>
      */
-    public function claimable(Carbon $now, ?string $currency = null): array
+    public function claimable(CarbonInterface $now, ?string $currency = null): array
     {
         $cutoff = $now->copy()->subDays($this->claimAfterDays());
 
@@ -170,7 +171,7 @@ final readonly class MerchantSubLedger
             //
             // Offsetting can also be switched off, which is a commercial choice rather than a technical one:
             // an operator may prefer to pay a merchant in full and pursue the debt separately. The debt then
-            // stands and shows up as a claim, which is the honest outcome — it does not quietly disappear.
+            // remains and shows up as a claim instead of disappearing.
             if (! $before->isNegative() || ! $this->offsetsAgainstPayouts()) {
                 return [$gross, $before];
             }

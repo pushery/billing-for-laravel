@@ -7,8 +7,10 @@ namespace Pushery\Billing\Dunning;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Illuminate\Contracts\Config\Repository;
+use Illuminate\Contracts\Translation\HasLocalePreference;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\Lang;
 use Illuminate\Support\Facades\Log;
 use Pushery\Billing\Contracts\BaseInterestRates;
 use Pushery\Billing\Contracts\IdentifiesBusinessBuyers;
@@ -17,6 +19,8 @@ use Pushery\Billing\Enums\OrderStatus;
 use Pushery\Billing\Models\Order;
 use Pushery\Billing\Models\OrderItem;
 use Pushery\Billing\Support\BillingConnection;
+use Pushery\Billing\Support\LocalizedMoney;
+use Pushery\Billing\Support\LocalizedNumber;
 use Pushery\Billing\ValueObjects\Money;
 use RoundingMode;
 
@@ -45,6 +49,9 @@ final readonly class DefaultInterest
     /** The prefix of an interest order's reference; the id of the cycle it is charged for follows it. */
     public const string REFERENCE = 'interest:';
 
+    /** The prefix of a lump sum order's reference; the id of the cycle it is charged for follows it. */
+    public const string LUMP_SUM_REFERENCE = 'interest-lump-sum:';
+
     public function __construct(
         private Repository $config,
         private BaseInterestRates $rates,
@@ -52,8 +59,9 @@ final readonly class DefaultInterest
     ) {}
 
     /**
-     * Open the interest owed for a cycle that fell due on $due and was paid on $paidOn. Nothing where the interest is
-     * off, where the payment came before the first day that earns it, or where it comes to less than a minor unit.
+     * Open the interest owed for a cycle that fell due on $due and was paid on $paidOn, and for a business the lump sum
+     * beside it. Nothing where the interest is off or where the payment came before the first day that earns it. The
+     * interest alone is left out where it comes to less than a minor unit.
      */
     public function open(Model $owner, Order $cycle, Money $amount, DateTimeInterface $due, DateTimeInterface $paidOn, string $provider): void
     {
@@ -70,6 +78,12 @@ final readonly class DefaultInterest
             return;
         }
 
+        // The key of a replaceable model is read as the scalar it is, so the reference names this cycle and no other.
+        $key = $cycle->getKey();
+        $cycleKey = is_scalar($key) ? (string) $key : '';
+
+        $this->openLumpSum($owner, $amount, $provider, $cycleKey);
+
         $surcharge = $this->surchargeFor($owner);
         [$minor, $unknown] = $this->accrued($amount->minorUnits, $first, $last, $surcharge);
 
@@ -84,26 +98,41 @@ final readonly class DefaultInterest
             return;
         }
 
-        $description = sprintf(
-            'Interest on the late payment of %s for the days from %s to %s, at %s percentage points above the base rate',
-            $amount->format(),
-            $first->toDateString(),
-            $last->toDateString(),
-            rtrim(rtrim(number_format($surcharge, 2, '.', ''), '0'), '.'),
-        );
+        $this->openOrder($owner, Money::of($minor, $amount->currency), $this->describe($owner, $amount, $first, $last, $surcharge), $provider, self::REFERENCE.$cycleKey);
+    }
 
-        // The key of a replaceable model is read as the scalar it is, so the reference names this cycle and no other.
-        $key = $cycle->getKey();
-        $reference = self::REFERENCE.(is_scalar($key) ? (string) $key : '');
+    /**
+     * The lump sum `billing.dunning_interest.lump_sum` names, opened once for a cycle a business paid late, beside its
+     * interest and whatever that comes to: § 288 (5) BGB gives a creditor 40 euros for each claim a business pays in
+     * default. Nothing for any other owner, and nothing where the key names no positive amount in minor units and a
+     * currency.
+     */
+    private function openLumpSum(Model $owner, Money $paid, string $provider, string $cycleKey): void
+    {
+        $lumpSum = $this->config->get('billing.dunning_interest.lump_sum');
 
+        if (! is_array($lumpSum) || ! is_int($lumpSum['amount'] ?? null) || $lumpSum['amount'] < 1
+            || ! is_string($lumpSum['currency'] ?? null) || $lumpSum['currency'] === '' || ! $this->buyers->isBusiness($owner)) {
+            return;
+        }
+
+        $this->openOrder($owner, Money::of($lumpSum['amount'], $lumpSum['currency']), $this->describeLumpSum($owner, $paid), $provider, self::LUMP_SUM_REFERENCE.$cycleKey);
+    }
+
+    /**
+     * An order of its own with one line, collected as default interest is and documented without tax. Its reference is
+     * unique, so a second attempt to open it for the same cycle loses the insert and is told nothing.
+     */
+    private function openOrder(Model $owner, Money $total, string $description, string $provider, string $reference): void
+    {
         try {
-            BillingConnection::connection()->transaction(function () use ($owner, $minor, $amount, $description, $provider, $reference): void {
+            BillingConnection::connection()->transaction(function () use ($owner, $total, $description, $provider, $reference): void {
                 $order = Order::model()::query()->create([
                     'owner_type' => $owner->getMorphClass(),
                     'owner_id' => $owner->getKey(),
                     'provider' => $provider,
-                    'total_minor' => $minor,
-                    'currency' => $amount->currency,
+                    'total_minor' => $total->minorUnits,
+                    'currency' => $total->currency,
                     'status' => OrderStatus::Open,
                     'reference' => $reference,
                 ]);
@@ -111,16 +140,66 @@ final readonly class DefaultInterest
                 OrderItem::model()::query()->create([
                     'order_id' => $order->id,
                     'description' => $description,
-                    'unit_price_minor' => $minor,
+                    'unit_price_minor' => $total->minorUnits,
                     'quantity' => 1,
-                    'total_minor' => $minor,
-                    'currency' => $amount->currency,
+                    'total_minor' => $total->minorUnits,
+                    'currency' => $total->currency,
                     'type' => OrderItemType::LateInterest,
                 ]);
             });
         } catch (UniqueConstraintViolationException) {
-            // The interest of this cycle is open already.
+            // This order of the cycle is open already.
         }
+    }
+
+    /**
+     * The line of the interest order. Where the owner names a language, it is written in that language, with the
+     * amount, the days and the surcharge as a reader of that language writes them, so it reads like the rest of the
+     * invoice it lands on. Where the owner names none, it keeps the English form it has always had.
+     */
+    private function describe(Model $owner, Money $amount, CarbonImmutable $first, CarbonImmutable $last, float $surcharge): string
+    {
+        $points = rtrim(rtrim(number_format($surcharge, 2, '.', ''), '0'), '.');
+        $locale = $this->languageOf($owner);
+
+        if ($locale === null) {
+            return sprintf(
+                'Interest on the late payment of %s for the days from %s to %s, at %s percentage points above the base rate',
+                $amount->format(),
+                $first->toDateString(),
+                $last->toDateString(),
+                $points,
+            );
+        }
+
+        $decimals = str_contains($points, '.') ? strlen($points) - strpos($points, '.') - 1 : 0;
+
+        return (string) Lang::get('billing::invoice.late_interest', [
+            'amount' => LocalizedMoney::format($amount, $locale),
+            'from' => $first->settings(['locale' => $locale])->isoFormat('L'),
+            'to' => $last->settings(['locale' => $locale])->isoFormat('L'),
+            'points' => LocalizedNumber::format($surcharge, $decimals, $locale),
+        ], $locale);
+    }
+
+    /** The line of the lump sum, naming the payment it is owed for, in the owner's language as the interest line is. */
+    private function describeLumpSum(Model $owner, Money $paid): string
+    {
+        $locale = $this->languageOf($owner);
+
+        if ($locale === null) {
+            return sprintf('Lump sum for the late payment of %s', $paid->format());
+        }
+
+        return (string) Lang::get('billing::invoice.late_payment_lump_sum', ['amount' => LocalizedMoney::format($paid, $locale)], $locale);
+    }
+
+    /** The language the owner's model names through `HasLocalePreference`, or null where it names none. */
+    private function languageOf(Model $owner): ?string
+    {
+        $locale = $owner instanceof HasLocalePreference ? $owner->preferredLocale() : null;
+
+        return is_string($locale) && $locale !== '' ? $locale : null;
     }
 
     /** The surcharge over the base rate for this owner, in percentage points: the business one or the consumer one. */

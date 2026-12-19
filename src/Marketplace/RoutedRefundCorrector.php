@@ -91,7 +91,7 @@ final readonly class RoutedRefundCorrector
         }
 
         // The charge knows whose reference it is, so the lookup is given both halves of the key. Passing the
-        // reference alone would work on this installation and quietly match a stranger's document on one with
+        // reference alone would work on this installation and match a stranger's document on one with
         // a second driver — and the correction would then reverse a sale that was never refunded.
         $settlement = $this->issuer->settlementFor($charge->charge_reference, $charge->provider);
 
@@ -119,7 +119,7 @@ final readonly class RoutedRefundCorrector
             // outright against a real sale.
             //
             // So the question is not whether a line was found but whether it can answer. A line written by
-            // an older version answers no and refuses, which names the month to re-run instead of quietly
+            // an older version answers no and refuses, which names the month to re-run instead of
             // booking a wrong figure.
             throw SettlementLineNotFound::forCharge(
                 (string) $settlement->number,
@@ -163,8 +163,6 @@ final readonly class RoutedRefundCorrector
         return [
             $correction,
             $this->issuer->issue($settlement, $correction, $correctedOn, $reason, $attempt, $correctionKey),
-            // On one line for the same reason as SubscriptionOverview: the continuation line of a
-            // multi-line ternary is counted executable by php-code-coverage 14 and never recorded hit.
             $receipt instanceof InvoiceRecord ? $this->issuer->issueForBuyer($receipt, $correction, $correctedOn, $reason, $attempt, $correctionKey) : null,
         ];
     }

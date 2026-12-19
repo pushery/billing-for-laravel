@@ -34,4 +34,6 @@ return [
     'margin_scheme_note_works_of_art' => 'Régime de la marge bénéficiaire — objets d’art',
     'margin_scheme_note_collectors_items' => 'Régime de la marge bénéficiaire — objets de collection et antiquités',
     'self_billed_note' => 'Autofacturation : émise par le destinataire au nom du fournisseur, selon accord préalable.',
+    'late_interest' => 'Intérêts de retard sur le paiement tardif de :amount pour les jours du :from au :to, à :points points de pourcentage au-dessus du taux d’intérêt de base',
+    'late_payment_lump_sum' => 'Indemnité forfaitaire pour le paiement tardif de :amount',
 ];

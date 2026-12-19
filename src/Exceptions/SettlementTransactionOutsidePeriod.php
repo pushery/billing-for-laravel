@@ -22,7 +22,7 @@ use RuntimeException;
  *
  * ## Why that particular drift is worth an exception
  *
- * It opens an input-tax offset across the remaining months, and it does so quietly: every individual
+ * It opens an input-tax offset across the remaining months, and no single figure shows it: every individual
  * document agrees with itself, the totals for each month look ordinary, and the only thing that is wrong is
  * the relationship between two places nobody compares. It surfaces at a reconciliation, long after the
  * documents are issued and numbered.
@@ -30,7 +30,7 @@ use RuntimeException;
  * ## Why it refuses instead of reassigning
  *
  * Moving the transaction into the right period here would make the settlement engine a second place the
- * periodisation is decided, and the caller's grouping would silently stop mattering — which is how one
+ * periodization is decided, and the caller's grouping would silently stop mattering — which is how one
  * quantity ends up with two derivations that nobody sees diverge. The caller states which period a
  * transaction counts in; this only holds it to that statement.
  *

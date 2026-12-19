@@ -15,11 +15,11 @@
 <body class="min-h-screen bg-gray-50 text-gray-900 antialiased dark:bg-gray-950 dark:text-gray-100">
     {{-- Skip link: a keyboard or screen-reader user jumps straight past the nav to the content. --}}
     <a href="#main-content"
-        class="sr-only rounded-lg bg-white px-4 py-2 text-sm font-medium shadow focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 dark:bg-gray-900">
+        class="sr-only rounded-lg bg-white text-sm font-medium shadow focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:px-4 focus:py-2 dark:bg-gray-900">
         {{ __('billing::account.skip_to_content') }}
     </a>
 
-    <div class="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8 sm:flex-row">
+    <div class="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8 max-sm:pointer-coarse:py-4 sm:flex-row">
         {{-- Header + grouped sidebar nav. This shell is plain, framework-agnostic markup so the package needs
              no UI-kit dependency; publish `billing-views` to replace it wholesale (e.g. with your own design
              system's app shell).
@@ -27,10 +27,14 @@
              Below `sm` the nav wraps its links into a few rows, without its group labels. Stacked above the
              content it was a column of eight links, and on a phone every screen's own heading began below the
              first screen. Wrapping rather than scrolling sideways keeps every destination on screen: a row that
-             scrolls hides whatever sits past its edge and gives no sign that anything does. --}}
+             scrolls hides whatever sits past its edge and gives no sign that anything does.
+
+             On a touch screen every link and button is 44 px tall, which makes those rows taller. Below `sm`
+             the page then pads 16 px above and below instead of 32, so a phone still shows the heading of
+             each screen in the upper half of its first screen. --}}
         <header class="sm:w-56 sm:shrink-0">
             <div class="flex items-center justify-between">
-                <a href="{{ route('billing.account.overview') }}" wire:navigate class="text-lg font-semibold">
+                <a href="{{ route('billing.account.overview') }}" wire:navigate class="text-lg font-semibold pointer-coarse:py-2">
                     {{ __('billing::account.title') }}
                 </a>
                 {{-- Logout is the consuming app's route; only render it (as a POST form, never a GET link) when
@@ -39,7 +43,7 @@
                     <form method="POST" action="{{ route('logout') }}">
                         @csrf
                         <button type="submit"
-                            class="whitespace-nowrap rounded-lg bg-gray-200 px-3 py-1.5 text-sm font-medium text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
+                            class="whitespace-nowrap rounded-lg bg-gray-200 px-3 py-1.5 pointer-coarse:min-h-11 text-sm font-medium text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
                             {{ __('billing::account.logout') }}
                         </button>
                     </form>
@@ -60,7 +64,7 @@
                                     <a href="{{ $item['url'] }}" wire:navigate
                                         @if ($item['active']) aria-current="page" @endif
                                         @class([
-                                            'block whitespace-nowrap rounded-lg px-2 py-1.5 text-sm',
+                                            'block whitespace-nowrap rounded-lg px-2 py-1.5 text-sm pointer-coarse:py-3',
                                             'bg-gray-900 text-white dark:bg-white dark:text-gray-900' => $item['active'],
                                             'text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-800' => ! $item['active'],
                                         ])>

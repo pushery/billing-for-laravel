@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Models;
 
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
@@ -161,7 +162,7 @@ class AccessGrant extends Model
      * access to a work whose term ended, for as long as the sweep is late. The dates decide; the status
      * records why, not whether.
      */
-    public function grantsAt(Carbon $moment): bool
+    public function grantsAt(CarbonInterface $moment): bool
     {
         if ($this->status !== GrantStatus::Active) {
             return false;

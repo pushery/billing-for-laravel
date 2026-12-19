@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Events;
 
+use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
 use Illuminate\Queue\SerializesModels;
 use Pushery\Billing\Models\Subscription;
 use Pushery\Billing\ValueObjects\Money;
@@ -14,8 +15,11 @@ use Pushery\Billing\ValueObjects\Money;
  * Dispatched after the period was sold: the charge row, the merchant's share and the buyer's document exist, and the
  * subscription carries the new period. The first period is not announced here, because the call that started the
  * subscription returns it.
+ *
+ * Raised inside a transaction, it reaches its listeners when that transaction commits, the outermost one
+ * included: a listener reads what has been written, and a run that rolls back raises nothing.
  */
-final readonly class BalanceSubscriptionRenewed implements BillingDomainEvent
+final readonly class BalanceSubscriptionRenewed implements BillingDomainEvent, ShouldDispatchAfterCommit
 {
     use SerializesModels;
 

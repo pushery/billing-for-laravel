@@ -23,7 +23,7 @@ use Pushery\Billing\ValueObjects\PaymentChargeback;
 
 /**
  * Reads a payment of one payment account back from Mollie when Mollie pings the account's webhook address, and reports
- * where it stands as an AccountPaymentChanged.
+ * its status as an AccountPaymentChanged.
  *
  * Mollie pings with the payment's id when the payment is paid, authorized, expired, failed or canceled, when one of
  * its refunds reaches processing, refunded or failed, and when a chargeback arrives. The ping carries nothing else, so
@@ -137,6 +137,8 @@ final class MollieAccountWebhookEventMapper implements DerivesDeliveryKey, Names
         // Asked of Mollie once, and read twice: for what the bank still holds, and for the list the change carries.
         $chargebacks = $payment->hasChargebacks() ? $payment->chargebacks() : [];
         $chargedBack = MollieChargebackEvents::standing($chargebacks, $amount->currency);
+        // A chargeback that stands with an amount the sum could not take: the bank holds money all the same.
+        $uncounted = MollieChargebackEvents::standsUncounted($chargebacks, $amount->currency);
         // Asked of Mollie once as well, and read twice: for the refund that failed last, and for the delivery key.
         $refunds = $payment->isPaid() && $payment->hasRefunds() ? $payment->refunds() : [];
         $failedRefund = $this->failedNewest($refunds);
@@ -149,7 +151,7 @@ final class MollieAccountWebhookEventMapper implements DerivesDeliveryKey, Names
             $this->account,
             $reference,
             match (true) {
-                $payment->isPaid() => $this->paidStatus($amount, $refunded, $chargedBack, $failedRefund),
+                $payment->isPaid() => $this->paidStatus($amount, $refunded, $chargedBack, $uncounted, $failedRefund),
                 $payment->isAuthorized() => AccountPaymentStatus::Authorized,
                 $payment->isFailed() => AccountPaymentStatus::Failed,
                 $payment->isCanceled() => AccountPaymentStatus::Canceled,
@@ -190,12 +192,13 @@ final class MollieAccountWebhookEventMapper implements DerivesDeliveryKey, Names
 
     /**
      * Where a paid payment stands. A chargeback outranks the rest, because the bank holds the money whatever happened
-     * to the refunds; a failed refund outranks the amounts, because it is the newest thing that happened.
+     * to the refunds, and so does one that stands with an amount the sum could not take; a failed refund outranks the
+     * amounts, because it is the newest thing that happened.
      */
-    private function paidStatus(Money $amount, Money $refunded, Money $chargedBack, ?string $failedRefund): AccountPaymentStatus
+    private function paidStatus(Money $amount, Money $refunded, Money $chargedBack, bool $uncounted, ?string $failedRefund): AccountPaymentStatus
     {
         return match (true) {
-            $chargedBack->isPositive() => AccountPaymentStatus::ChargedBack,
+            $chargedBack->isPositive() || $uncounted => AccountPaymentStatus::ChargedBack,
             $failedRefund !== null => AccountPaymentStatus::RefundFailed,
             ! $refunded->lessThan($amount) => AccountPaymentStatus::Refunded,
             $refunded->isPositive() => AccountPaymentStatus::PartiallyRefunded,

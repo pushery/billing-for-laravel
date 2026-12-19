@@ -7,6 +7,8 @@ namespace Pushery\Billing\Console\Commands;
 use Carbon\CarbonInterface;
 use DateTimeInterface;
 use Illuminate\Console\Command;
+use Illuminate\Console\Scheduling\Event;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Database\Eloquent\Relations\Relation;
@@ -36,6 +38,7 @@ use Pushery\Billing\Contracts\PlanCatalog;
 use Pushery\Billing\Contracts\ProductTaxonomy;
 use Pushery\Billing\Contracts\ReceiptNotifier;
 use Pushery\Billing\Contracts\ReportingProfile;
+use Pushery\Billing\Contracts\ScheduleHeartbeat;
 use Pushery\Billing\Contracts\SubscriptionActions;
 use Pushery\Billing\Contracts\SubscriptionEndingNotifier;
 use Pushery\Billing\Contracts\SubscriptionNotifier;
@@ -82,6 +85,7 @@ use Pushery\Billing\Support\KeyedConfig;
 use Pushery\Billing\Support\LocalAnnualTerms;
 use Pushery\Billing\Support\LocalSubscriptionActions;
 use Pushery\Billing\Support\NoBusinessBuyers;
+use Pushery\Billing\Support\NullScheduleHeartbeat;
 use Pushery\Billing\Support\PaymentsModeSchema;
 use Pushery\Billing\Support\TableLookup;
 use Pushery\Billing\Tax\DatabaseExchangeRateSource;
@@ -244,6 +248,8 @@ final class DoctorCommand extends Command
         $this->reportUnnamedBuyers($drivers, $buyers);
 
         $this->reportHubBesideScreensOfYourOwn();
+
+        $this->reportScheduledRunsNobodyWatches();
 
         $failing = $this->reportWorksTheProfileDoesNotCover($config, $addons, $works, $withdrawals) || $failing;
 
@@ -569,6 +575,54 @@ final class DoctorCommand extends Command
             .'(a BillingActionUrls of yours is bound). If those screens replace the hub, set BILLING_ACCOUNT_ENABLED=false, '
             .'and its routes and screens are not registered; BILLING_ADMIN_ENABLED=false does the same for the admin console.',
         );
+    }
+
+    /**
+     * Report a schedule that could stop without anybody noticing.
+     *
+     * The provider schedules `billing:prune` itself while `billing.enabled` is on, so where no entry runs it the
+     * schedule was replaced, and records past their retention are kept. Where the entries are there, their
+     * heartbeat is what says that one stopped: a command that fails is loud, one that stops running is not, and
+     * the provider binds `NullScheduleHeartbeat`, which hears nothing. Warnings rather than failures, because a
+     * schedule the application drives from elsewhere is fine and this command cannot see it.
+     */
+    private function reportScheduledRunsNobodyWatches(): void
+    {
+        try {
+            $events = Container::getInstance()->make(Schedule::class)->events();
+        } catch (Throwable $exception) {
+            $this->components->warn(OutputFormatter::escape('The scheduler could not be read, so whether billing:prune runs is unknown: '.$exception->getMessage()));
+
+            return;
+        }
+
+        $prunes = array_filter($events, static fn (Event $event): bool => str_contains((string) $event->command, 'billing:prune'));
+
+        if ($prunes === []) {
+            $this->components->warn(
+                'Nothing in the scheduler runs billing:prune, so records past their retention are never deleted. The package '
+                .'schedules it while BILLING_ENABLED is on; where the scheduler of the application leaves its entries out, '
+                .'schedule the command there.',
+            );
+
+            return;
+        }
+
+        if ($this->boundHeartbeat() instanceof NullScheduleHeartbeat) {
+            $this->components->warn(
+                'The scheduled runs of the package report to no monitor: ScheduleHeartbeat is bound to NullScheduleHeartbeat, '
+                .'so a run that stops, billing:prune among them, goes unnoticed. Bind the contract to your monitoring.',
+            );
+        }
+    }
+
+    /**
+     * The heartbeat the application binds, read as the contract. The binding is the application's to replace, so
+     * the doctor asks about the object the container hands out, whichever class that is.
+     */
+    private function boundHeartbeat(): ScheduleHeartbeat
+    {
+        return Container::getInstance()->make(ScheduleHeartbeat::class);
     }
 
     /**
@@ -1538,7 +1592,7 @@ final class DoctorCommand extends Command
         // Null means no configured table and no profile supplying one, so the shipped snapshot answers —
         // and it now reports the date from the same file the money path prices from, rather than from a
         // constant beside it. The age and the numbers were two facts held apart; the date was the half that
-        // could go quietly wrong, and a table whose stated age is wrong answers the staleness question
+        // could go wrong, and a table whose stated age is wrong answers the staleness question
         // confidently and incorrectly.
         return ['shipped', ShippedTaxRates::shipped()->checkedOn()];
     }
@@ -1578,7 +1632,7 @@ final class DoctorCommand extends Command
      *
      * The import runs daily. When a publisher is down for one currency the command reports it, skips that
      * currency, and returns success anyway — there is no error accumulator and the schedule entry has no
-     * failure hook. Every exit-code monitor therefore sees green while a series quietly stops growing.
+     * failure hook. Every exit-code monitor therefore sees green while a series stops growing.
      *
      * Nothing read the newest `rate_date` anywhere in the package, so the first visible effect was an invoice
      * that could not be issued: the lookup walks forward at most `FORWARD_LIMIT_DAYS`, and past that it finds

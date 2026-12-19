@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Events;
 
+use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Queue\SerializesModels;
 use Pushery\Billing\ValueObjects\Money;
@@ -18,8 +19,11 @@ use Pushery\Billing\ValueObjects\Money;
  *
  * A consumer listens to alert whoever owns the merchant relationship, or to hold whatever it releases on
  * payment. `billing:marketplace:retry-transfers` moves the share once the cause is fixed.
+ *
+ * Raised inside a transaction, it reaches its listeners when that transaction commits, the outermost one
+ * included: a listener reads what has been written, and a run that rolls back raises nothing.
  */
-final readonly class MerchantShareNotMoved implements BillingDomainEvent
+final readonly class MerchantShareNotMoved implements BillingDomainEvent, ShouldDispatchAfterCommit
 {
     use SerializesModels;
 

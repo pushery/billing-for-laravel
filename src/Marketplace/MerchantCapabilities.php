@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Marketplace;
 
+use Carbon\CarbonInterface;
 use Illuminate\Support\Carbon;
 use Pushery\Billing\Models\MerchantAccount;
 use Pushery\Billing\ValueObjects\MerchantAccountReference;
@@ -32,7 +33,7 @@ final readonly class MerchantCapabilities
     /**
      * @param  ?int  $occurredAt  the provider event's own timestamp, in Unix seconds, where it gives one
      */
-    public function apply(MerchantAccountReference $reported, ?Carbon $at = null, ?int $occurredAt = null): ?MerchantAccount
+    public function apply(MerchantAccountReference $reported, ?CarbonInterface $at = null, ?int $occurredAt = null): ?MerchantAccount
     {
         $model = MerchantAccount::model();
 

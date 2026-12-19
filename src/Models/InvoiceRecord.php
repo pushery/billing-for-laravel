@@ -56,7 +56,7 @@ use Pushery\Billing\ValueObjects\Money;
  *
  * @property int $id
  * @property ?string $owner_type
- * @property ?int $owner_id
+ * @property int|string|null $owner_id
  * @property ?string $erased_owner_key
  * @property ?string $provider
  * @property ?string $provider_id

@@ -8,7 +8,7 @@
 
         @unless ($confirming)
             <button type="button" wire:click="confirm"
-                class="mt-4 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-500">
+                class="mt-4 rounded-lg bg-red-600 px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium text-white hover:bg-red-500">
                 {{ __('billing::account.danger.cancel_now') }}
             </button>
         @else
@@ -22,7 +22,7 @@
                     {{ $prompt }}
                 </label>
                 <input id="reconfirm" type="password" wire:model="credential" autocomplete="off"
-                    class="mt-1 w-full max-w-sm rounded-lg border border-red-300 px-3 py-2 text-base sm:text-sm dark:border-red-800 dark:bg-gray-900"
+                    class="mt-1 w-full max-w-sm rounded-lg border border-red-300 px-3 py-2 pointer-coarse:min-h-11 text-base sm:text-sm dark:border-red-800 dark:bg-gray-900"
                     @error('credential') aria-describedby="reconfirm-error" aria-invalid="true" @enderror>
                 @error('credential')
                     <p id="reconfirm-error" role="alert" class="mt-1 text-sm font-medium text-red-700 dark:text-red-300">{{ $message }}</p>
@@ -31,11 +31,11 @@
 
             <div class="mt-3 flex gap-3">
                 <button type="button" wire:click="cancelNow" wire:loading.attr="disabled"
-                    class="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-50">
+                    class="rounded-lg bg-red-600 px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-50">
                     {{ __('billing::account.danger.confirm_yes') }}
                 </button>
                 <button type="button" wire:click="abort"
-                    class="rounded-lg px-4 py-2 text-sm font-medium bg-gray-200 text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
+                    class="rounded-lg px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium bg-gray-200 text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
                     {{ __('billing::account.danger.confirm_no') }}
                 </button>
             </div>

@@ -15,6 +15,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
@@ -39,13 +40,16 @@ use Pushery\Billing\Enums\OrderItemType;
 use Pushery\Billing\Enums\OrderStatus;
 use Pushery\Billing\Enums\SubscriptionState;
 use Pushery\Billing\Enums\TaxArchetype;
+use Pushery\Billing\Events\ChargeOnTheMandatePaid;
 use Pushery\Billing\Events\FallbackPaymentMethodCharged;
 use Pushery\Billing\Events\PaymentFailed;
 use Pushery\Billing\Events\PaymentSucceeded;
+use Pushery\Billing\Events\PeriodPaidTwice;
 use Pushery\Billing\Invoicing\OrderInvoiceIssuer;
 use Pushery\Billing\Invoicing\OrderTaxBasis;
 use Pushery\Billing\Invoicing\ProratedTermRefund;
 use Pushery\Billing\Invoicing\ProrationCreditCorrectionIssuer;
+use Pushery\Billing\Jobs\RefundSecondPayment;
 use Pushery\Billing\Models\CreditLedgerEntry;
 use Pushery\Billing\Models\DirectDebitNotice;
 use Pushery\Billing\Models\Order;
@@ -218,6 +222,9 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
     {
         $moment = $now instanceof DateTimeInterface ? Carbon::instance($now) : Carbon::now();
 
+        // A ladder that ran out is due again where a new default mandate can pay it, so the run below collects it.
+        $this->rearmExhaustedLadders($moment);
+
         // `lazyById()` rather than `get()`: the run is a scheduled sweep over the whole table, and holding
         // every due subscription in memory is the shape that works in development and dies on the install
         // that most needs it to work. Nor `cursor()`, which PDO buffers whole on MySQL and PostgreSQL, and
@@ -246,6 +253,85 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         $this->endLapsedCancellations($moment);
         $this->announceUpcomingDirectDebits($moment);
         $this->collectAnnouncedCharges($moment);
+    }
+
+    /**
+     * Plan one more attempt for a past-due cycle whose ladder ran out, once its owner has a new way to pay.
+     *
+     * With no rung left the dunning plans nothing ({@see self::nextAttemptAfter()}), and in a single-seller install nothing
+     * else acts on the subscription. A default mandate that changed after the last attempt, one the customer added or
+     * chose, is what can still pay the period. So the cycle of the running period is due again, never on the day of the
+     * last attempt, and the run collects it as it collects any cycle: announced first where the mandate draws a direct
+     * debit. A refusal leaves the ladder spent, and only another change of the default mandate plans an attempt after that.
+     */
+    private function rearmExhaustedLadders(CarbonInterface $moment): void
+    {
+        $stalled = Subscription::model()::query()
+            ->where('provider', $this->provider)
+            ->where('status', SubscriptionState::PastDue->value)
+            ->whereNull('scheduled_processing_at')
+            ->where(static fn (Builder $open): Builder => $open
+                ->whereNull('ends_at')
+                ->orWhere('ends_at', '>', $moment->copy()->utc()))
+            ->lazyById();
+
+        foreach ($stalled as $subscription) {
+            try {
+                $this->rearmExhaustedLadder($subscription, $moment);
+            } catch (Throwable $failure) {
+                Log::error('billing: a past-due cycle could not be planned again', [
+                    'subscription' => $subscription->getKey(),
+                    'provider' => $this->provider,
+                    'reason' => $failure->getMessage(),
+                ]);
+            }
+        }
+    }
+
+    /** One subscription of {@see self::rearmExhaustedLadders()}. */
+    private function rearmExhaustedLadder(Subscription $subscription, CarbonInterface $moment): void
+    {
+        $failed = Order::model()::query()
+            ->where('status', OrderStatus::Failed)
+            ->where('subscription_id', $subscription->getKey())
+            ->where('period_start', $subscription->current_period_start)
+            ->orderByDesc('id')
+            ->first();
+
+        $lastAttempt = $failed instanceof Order ? $failed->processed_at : null;
+
+        if (! $failed instanceof Order || ! $lastAttempt instanceof CarbonInterface) {
+            return;
+        }
+
+        $mandate = PaymentMandate::defaultFor($subscription->owner_type, $subscription->owner_id, $this->provider);
+        $changed = $mandate instanceof PaymentMandate ? $mandate->updated_at : null;
+
+        // Changed after the last attempt, and not after this run: a run dated earlier reads no mandate from its future.
+        if (! $mandate instanceof PaymentMandate || ! $this->chargeableOffSession($mandate) || ! $changed instanceof CarbonInterface
+            || ! $changed->greaterThan($lastAttempt) || $changed->greaterThan($moment)) {
+            return;
+        }
+
+        // Never a second attempt on the day of the last one.
+        $earliest = $lastAttempt->copy()->utc()->addDay()->startOfDay();
+        $at = $earliest->greaterThan($moment) ? $earliest : $moment->copy()->utc();
+
+        // Only while nothing else planned the subscription since it was read, so a payment that settled in between keeps
+        // the run it planned. Written in the format the model writes its moments in.
+        $planned = Subscription::model()::query()
+            ->whereKey($subscription->getKey())
+            ->where('status', SubscriptionState::PastDue->value)
+            ->whereNull('scheduled_processing_at')
+            ->update(['scheduled_processing_at' => $subscription->fromDateTime($at)]);
+
+        if ($planned === 1) {
+            Log::info('billing: a new default mandate plans one more attempt on a cycle the dunning gave up on', [
+                'subscription' => $subscription->getKey(),
+                'order' => $failed->id,
+                'at' => $at->toIso8601String(),
+            ]);
+        }
     }
 
     /**
@@ -786,12 +872,13 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             // `incomplete_expired`, not `incomplete`, and the difference is the whole exit. Both clear the
             // schedule, so the sweep stops selecting a row nothing can be done about — but `incomplete` is
             // one of the states `LocalSubscriptionStarter::alreadySubscribed()` protects, and nothing in
-            // the package re-arms a cleared schedule. A customer adding a payment method does not move it on
-            // either: adding a card writes a mandate with no matching intent, which the mandate effect
-            // deliberately ignores, so an `incomplete` row would sit there forever: no access, never charged,
-            // and the Subscribe button refusing them by name. `incomplete_expired` means exactly what happened
-            // — the first payment was abandoned — and the starter already reads it as not-a-subscription, so
-            // pressing Subscribe again works and goes through a real checkout.
+            // the package re-arms the cleared schedule of such a row, which a new mandate does only for a
+            // past-due one. A customer adding a payment method does not move it on either: adding a card
+            // writes a mandate with no matching intent, which the mandate effect deliberately ignores, so an
+            // `incomplete` row would sit there forever: no access, never charged, and the Subscribe button
+            // refusing them by name. `incomplete_expired` means exactly what happened — the first payment was
+            // abandoned — and the starter already reads it as not-a-subscription, so pressing Subscribe again
+            // works and goes through a real checkout.
             //
             // That exit is only safe because a subscription trial is now once per owner; without it, coming
             // back would hand out another free trial, and again after that.
@@ -984,7 +1071,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      *
      * A reference that matches nothing is not an error. Every driver's payment events reach every
      * registered effect, so this is asked about one-time charges, add-ons and other installs' rows all day;
-     * answering "not mine" quietly is the only thing that can be right.
+     * answering "not mine" is the only thing that can be right.
      */
     public function settle(string $paymentReference, ?string $currency = null): void
     {
@@ -1148,6 +1235,9 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         $current = $subscription->current_period_start;
 
         if ($whole && $order->period_start instanceof Carbon && $current instanceof Carbon && $order->period_start->equalTo($current)) {
+            // The dunning collects the cycle again under a payment of its own, so the cycle names the chargeback that
+            // failed it, where a reversal of the chargeback finds it.
+            $order->update(['chargeback_reference' => $chargebackReference ?? $paymentReference]);
             $this->returnSpentCredit($subscription, $order);
             $this->recordFailure($subscription, $order, $amount, 'charged_back');
 
@@ -1204,6 +1294,240 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
     }
 
     /**
+     * Take back what {@see self::chargedBack()} did, once the bank reversed the chargeback and the payment stands again.
+     *
+     * A cycle the chargeback failed while its period ran stands paid by that payment again, with the credit it was paid
+     * with spent on it again. Its subscription gets its regular next run, and leaves its arrears where nothing else keeps
+     * it in them. A charge of its own that was not collected is closed as failed, because nothing is owed for it any more.
+     * The order of a cycle whose subscription is gone only stands paid again.
+     *
+     * Where the cycle or the charge was collected again before the reversal, the period has been paid twice. The second
+     * payment is refunded, up to the amount the reversal brought back: {@see RefundSecondPayment} asks the provider for it
+     * once the transaction has committed, and {@see PeriodPaidTwice} names it. Credit the cycle spent the second time
+     * goes back to the balance for what that refund leaves of the amount. The period stands paid by the payment the
+     * reversal gave back. The second payment raised no invoice of its own, so its refund credits none. Every order is
+     * left in a state that reads as done, so a reversal reported twice acts once.
+     *
+     * False while an attempt on the cycle or the charge is in flight, because its outcome decides what there is to take
+     * back. Nothing is written then.
+     */
+    public function chargebackReversed(string $paymentReference, Money $amount, string $chargebackReference): bool
+    {
+        // A cycle as chargedBack() finds one: the order of a subscription that is gone keeps its period.
+        $orders = Order::model()::query()
+            ->where('provider', $this->provider)
+            ->where(static fn (Builder $named): Builder => $named
+                ->whereNotNull('subscription_id')
+                ->orWhereNotNull('period_start'));
+
+        // The cycle carries the chargeback while it stands, and its payment until the dunning collects it again.
+        $cycle = (clone $orders)->whereIn('chargeback_reference', [$chargebackReference, $paymentReference])->orderByDesc('id')->first()
+            ?? (clone $orders)->where('payment_reference', $paymentReference)->orderByDesc('id')->first();
+
+        if (! $cycle instanceof Order || ! $amount->isPositive()) {
+            return true;
+        }
+
+        $subscription = Subscription::model()::query()->find($cycle->subscription_id);
+
+        if (! $subscription instanceof Subscription) {
+            // Nobody was dunned, and the order says again what happened to its money.
+            if ($cycle->status === OrderStatus::Failed && $cycle->payment_reference === $paymentReference) {
+                $cycle->update(['status' => OrderStatus::Paid, 'processed_at' => Carbon::now()]);
+            }
+
+            return true;
+        }
+
+        $prefix = $this->chargebackReferenceOf($subscription);
+
+        $charge = Order::model()::query()
+            ->where('provider', $this->provider)
+            ->whereIn('reference', [$prefix.$chargebackReference, $prefix.$paymentReference])
+            ->first();
+
+        if ($cycle->status === OrderStatus::Processing || ($charge instanceof Order && $charge->status === OrderStatus::Processing)) {
+            return false;
+        }
+
+        $refund = BillingConnection::connection()->transaction(fn (): ?RefundSecondPayment => $charge instanceof Order
+            ? $this->reverseTheCharge($subscription, $cycle, $charge, $paymentReference, $amount, $chargebackReference)
+            : $this->reverseTheCycle($subscription, $cycle, $paymentReference, $amount, $chargebackReference));
+
+        if ($refund instanceof RefundSecondPayment) {
+            Log::info('billing: a reversed chargeback left a period paid twice, and the second payment is refunded', [
+                'subscription' => $subscription->getKey(),
+                'payment' => $refund->paymentReference,
+                'chargeback' => $chargebackReference,
+            ]);
+
+            Event::dispatch(new PeriodPaidTwice(
+                (string) $subscription->owner_id,
+                new Money($refund->amountMinor, $refund->currency),
+                $refund->paymentReference,
+                $paymentReference,
+                $chargebackReference,
+            ));
+
+            Bus::dispatch($refund);
+        }
+
+        return true;
+    }
+
+    /**
+     * The cycle of the period that runs, which the chargeback failed and the dunning may have collected again.
+     */
+    private function reverseTheCycle(Subscription $subscription, Order $cycle, string $paymentReference, Money $amount, string $chargebackReference): ?RefundSecondPayment
+    {
+        if ($cycle->status === OrderStatus::Failed) {
+            $this->restoreTheCycle($subscription, $cycle, $paymentReference, $amount);
+
+            return null;
+        }
+
+        // Collected again under a payment of its own, so the period is paid twice. The second payment goes back to the
+        // payer, and the cycle stands paid by the payment the reversal gave back, where the invoice of the period is
+        // charged again as for any reversed chargeback.
+        if ($cycle->status === OrderStatus::Paid && $cycle->chargeback_reference !== null && $cycle->payment_reference !== $paymentReference) {
+            $refund = $this->refundOfTheSecondPayment($cycle, $amount, $chargebackReference);
+
+            $this->returnTheCreditPaidTwice($subscription, $cycle, $amount, $refund);
+
+            $cycle->update(['payment_reference' => $paymentReference, 'chargeback_reference' => null]);
+
+            return $refund;
+        }
+
+        return null;
+    }
+
+    /**
+     * Stand a cycle the chargeback failed paid by its payment again, with the credit it was paid with.
+     *
+     * The chargeback gave that credit back to the balance, so it is spent on the cycle again. Where the balance no longer
+     * holds all of it, the cycle stands paid with what there is, and the log names the rest.
+     */
+    private function restoreTheCycle(Subscription $subscription, Order $cycle, string $paymentReference, Money $amount): void
+    {
+        $offset = $cycle->currency === $amount->currency ? $cycle->total_minor - $amount->minorUnits : 0;
+
+        if ($offset > 0) {
+            $spent = $this->spendCredit($this->ownerOf($subscription), $cycle, new Money($offset, $amount->currency));
+
+            if ($spent->minorUnits < $offset) {
+                Log::warning('billing: a reversed chargeback found less credit on the balance than its cycle was paid with', [
+                    'subscription' => $subscription->getKey(),
+                    'order' => $cycle->id,
+                    'missing' => ($offset - $spent->minorUnits).' '.$amount->currency,
+                ]);
+            }
+        }
+
+        $cycle->update([
+            'status' => OrderStatus::Paid,
+            'payment_reference' => $paymentReference,
+            'processed_at' => Carbon::now(),
+            'chargeback_reference' => null,
+        ]);
+
+        $start = $subscription->current_period_start;
+
+        if ($subscription->status !== SubscriptionState::PastDue->value
+            || ! $cycle->period_start instanceof CarbonInterface
+            || ! $start instanceof CarbonInterface
+            || ! $cycle->period_start->equalTo($start)) {
+            return;
+        }
+
+        // The attempt the dunning planned has nothing left to collect, and the next run is the regular one.
+        $subscription->update(['scheduled_processing_at' => $subscription->endInsideItsPeriod() ?? $subscription->current_period_end]);
+
+        $this->endTheArrearsOfTheSubscription($subscription);
+    }
+
+    /**
+     * A charge of its own for a period that is over, and the cycle the chargeback failed where it took back all of it.
+     */
+    private function reverseTheCharge(Subscription $subscription, Order $cycle, Order $charge, string $paymentReference, Money $amount, string $chargebackReference): ?RefundSecondPayment
+    {
+        $refund = null;
+
+        if ($charge->status === OrderStatus::Open) {
+            // Nothing is owed for it any more, and nothing collects a failed charge.
+            $charge->update(['status' => OrderStatus::Failed, 'processed_at' => Carbon::now()]);
+        } elseif ($charge->status === OrderStatus::Paid) {
+            $refund = $this->refundOfTheSecondPayment($charge, $amount, $chargebackReference);
+
+            if ($refund instanceof RefundSecondPayment) {
+                $charge->update(['status' => OrderStatus::Refunded]);
+            }
+        }
+
+        if ($cycle->status === OrderStatus::Failed && $cycle->payment_reference === $paymentReference) {
+            $cycle->update(['status' => OrderStatus::Paid, 'processed_at' => Carbon::now()]);
+        }
+
+        $this->endTheArrearsOfTheSubscription($subscription);
+
+        return $refund;
+    }
+
+    /**
+     * The refund of the payment that paid a period a second time, up to the amount the reversal brought back.
+     */
+    private function refundOfTheSecondPayment(Order $order, Money $amount, string $chargebackReference): ?RefundSecondPayment
+    {
+        if ($order->currency !== $amount->currency) {
+            Log::warning('billing: a reversed chargeback left a period paid twice, and its second payment cannot be refunded', [
+                'order' => $order->id,
+                'chargeback' => $chargebackReference,
+            ]);
+
+            return null;
+        }
+
+        $payment = $order->payment_reference;
+        $minor = min($amount->minorUnits, $order->total_minor);
+
+        // Credit alone paid the order, so it has no payment to refund, and the credit goes back instead.
+        if ($payment === null || $minor <= 0) {
+            return null;
+        }
+
+        return new RefundSecondPayment($this->provider, $payment, $minor, $order->currency, $chargebackReference);
+    }
+
+    /**
+     * Give back the credit a cycle collected again spent on its period, for the part of the amount the reversal brought
+     * back that the refund of its second payment leaves. The credit line keeps what the period is still paid with.
+     */
+    private function returnTheCreditPaidTwice(Subscription $subscription, Order $cycle, Money $amount, ?RefundSecondPayment $refund): void
+    {
+        $line = $cycle->items()->where('type', OrderItemType::Credit)->first();
+        $owner = $this->ownerOf($subscription);
+        $spent = $line instanceof OrderItem ? abs($line->total_minor) : 0;
+        $back = $cycle->currency === $amount->currency ? min($spent, $amount->minorUnits - ($refund->amountMinor ?? 0)) : 0;
+
+        if (! $line instanceof OrderItem || ! $owner instanceof Model || $back <= 0) {
+            return;
+        }
+
+        BillingConnection::connection()->transaction(function () use ($owner, $cycle, $line, $spent, $back): void {
+            $this->credit->credit($owner, Money::of($back, $cycle->currency), CreditReason::ChargeOffsetReturned, CreditSource::for($cycle));
+
+            // The line keeps the credit the period is still paid with, and goes where none is left.
+            if ($back === $spent) {
+                $line->delete();
+            } else {
+                $line->update(['unit_price_minor' => $back - $spent, 'total_minor' => $back - $spent]);
+            }
+
+            $cycle->update(['total_minor' => $cycle->total_minor + $back]);
+        });
+    }
+
+    /**
      * End the arrears a collected chargeback opened, where nothing else keeps the subscription in them: no failed cycle
      * of its current period, and no other chargeback of it still to collect.
      */
@@ -1218,7 +1542,18 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         $id = strstr(substr($reference, strlen(Order::CHARGEBACK)), ':', true);
         $subscription = $id === false ? null : Subscription::model()::query()->find($id);
 
-        if (! $subscription instanceof Subscription || $subscription->status !== SubscriptionState::PastDue->value) {
+        if ($subscription instanceof Subscription) {
+            $this->endTheArrearsOfTheSubscription($subscription);
+        }
+    }
+
+    /**
+     * End the arrears of a subscription where nothing keeps it in them: no failed cycle of its current period, and no
+     * chargeback of it still to collect.
+     */
+    private function endTheArrearsOfTheSubscription(Subscription $subscription): void
+    {
+        if ($subscription->status !== SubscriptionState::PastDue->value) {
             return;
         }
 
@@ -1240,8 +1575,8 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
 
     /**
      * The start of the reference every chargeback charge of this subscription carries: the prefix, the subscription's key
-     * and a colon. chargedBack() writes it, and endTheArrearsOf() looks for the other charges of the subscription by it,
-     * so both build it here. The key of a replaceable model is read as the scalar it is.
+     * and a colon. chargedBack() writes it, and endTheArrearsOf() and chargebackReversed() look for the charges of the
+     * subscription by it, so all three build it here. The key of a replaceable model is read as the scalar it is.
      */
     private function chargebackReferenceOf(Subscription $subscription): string
     {
@@ -1510,13 +1845,15 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      *
      * The subscription is moved to the tier in memory and drafted as its next cycle is: its own lines priced by their
      * resolvers, which read the tier from it, or else the tier's plan line for its seats, and then the configured steps.
-     * What counts is the subscription and usage lines among them, before any coupon, credit or allowance. Null where the
-     * subscription carries no lines of its own and no step is configured, because the cycle then bills the plan price,
-     * and the catalog already answers for that.
+     * What counts is the subscription and usage lines among them, before any credit or allowance. A coupon counts where
+     * `$afterCoupon` asks for it: its share of the lines is then taken off as the cycle would take it, priced without
+     * counting the cycle. Null where the subscription carries no lines of its own and no step is configured, because the
+     * cycle then bills the plan price, and the catalog already answers for that.
      *
-     * Read for a change of tier inside a period collected in advance ({@see RestOfPeriod::forTierChange()}).
+     * Read for a change of tier inside a period collected in advance ({@see RestOfPeriod::forTierChange()}), which asks
+     * for the coupon where one ran in the period.
      */
-    public function tierCharge(Subscription $subscription, string $tierKey, Money $plan): ?Money
+    public function tierCharge(Subscription $subscription, string $tierKey, Money $plan, bool $afterCoupon = false): ?Money
     {
         $moved = clone $subscription;
         $moved->tier_key = $tierKey;
@@ -1532,10 +1869,17 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         }
 
         $drafts = $chain instanceof OrderItemPreprocessorChain ? $chain->handle($drafts, $moved) : $drafts;
+
+        if ($afterCoupon) {
+            $drafts = $this->discounted($moved, $drafts, false, $this->rateOfTheCycle($moved, $drafts));
+        }
+
         $total = 0;
 
         foreach ($drafts as $draft) {
-            $total += in_array($draft->type, [OrderItemType::Subscription, OrderItemType::Usage], true) ? $draft->totalMinor() : 0;
+            $counts = in_array($draft->type, [OrderItemType::Subscription, OrderItemType::Usage], true)
+                || ($draft->type === OrderItemType::Discount && is_string($draft->metadata['coupon'] ?? null));
+            $total += $counts ? $draft->totalMinor() : 0;
         }
 
         return Money::of($total, $plan->currency);
@@ -2216,7 +2560,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
     {
         $owner = $this->ownerOf($subscription);
 
-        if (! $this->interest instanceof DefaultInterest || ! $owner instanceof Model || ! $order->created_at instanceof Carbon) {
+        if (! $this->interest instanceof DefaultInterest || ! $owner instanceof Model || ! $order->created_at instanceof CarbonInterface) {
             return;
         }
 
@@ -2344,10 +2688,12 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
     /**
      * Book a charge of its own as paid and raise its document: outside the scope of VAT for a late fee, taxed as the
      * period for the rest of a period. A chargeback collected again raises none, because it pays the invoice of its
-     * period, and it ends the arrears it opened.
+     * period, and it ends the arrears it opened. A charge on the mandate that turns paid here is announced, once.
      */
     private function closeChargeOfItsOwn(Order $charge, ?string $reference): void
     {
+        $paidBefore = $charge->status === OrderStatus::Paid;
+
         $charge->update([
             'status' => OrderStatus::Paid,
             'processed_at' => Carbon::now(),
@@ -2361,6 +2707,16 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         }
 
         $this->invoices?->issue($charge->fresh() ?? $charge);
+
+        if (! $paidBefore && $charge->isChargeOnTheMandate()) {
+            Event::dispatch(new ChargeOnTheMandatePaid($charge, $this->referenceOfTheCharge($charge)));
+        }
+    }
+
+    /** The reference a charge on the mandate was charged under, without the owner its order's reference adds to it. */
+    private function referenceOfTheCharge(Order $charge): string
+    {
+        return substr((string) $charge->reference, strlen(Order::CHARGE_ON_THE_MANDATE.$charge->owner_type.':'.$charge->owner_id.':'));
     }
 
     /**
@@ -2571,7 +2927,8 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      *
      * Null when no rung is left. The subscription then stays past_due for the expiry sweep to act on
      * rather than being retried forever: a card that has refused three times over two weeks is not going
-     * to succeed on the fourth, and each attempt costs a fee and counts against the merchant.
+     * to succeed on the fourth, and each attempt costs a fee and counts against the merchant. A default mandate
+     * that changes after the last attempt plans one attempt more ({@see self::rearmExhaustedLadders()}).
      */
     private function nextAttemptAfter(CarbonInterface $since): ?Carbon
     {

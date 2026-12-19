@@ -13,7 +13,7 @@
                     {{ __('billing::account.manage.scheduled_swap', ['plan' => $scheduledSwap['tierLabel'], 'date' => $scheduledSwap['date']]) }}
                 </span>
                 <button type="button" wire:click="cancelScheduledSwap" wire:loading.attr="disabled"
-                    class="shrink-0 rounded-md bg-amber-700 px-3 py-1 font-medium text-white hover:bg-amber-800 disabled:opacity-50">
+                    class="shrink-0 rounded-md bg-amber-700 px-3 py-1 pointer-coarse:min-h-11 font-medium text-white hover:bg-amber-800 disabled:opacity-50">
                     {{ __('billing::account.manage.scheduled_swap_cancel') }}
                 </button>
             </div>
@@ -35,7 +35,7 @@
 
                 @if ($annualTerm['furtherYear'] !== null)
                     <form wire:submit="bookFurtherYear" class="space-y-2">
-                        <label class="flex items-start gap-2">
+                        <label class="flex items-start gap-2 pointer-coarse:py-3">
                             <input type="checkbox" wire:model="furtherYearConfirmed" class="mt-0.5 rounded border-blue-300 dark:border-blue-800">
                             <span>{{ $annualTerm['furtherYear'] }}</span>
                         </label>
@@ -43,7 +43,7 @@
                             <p role="alert" class="font-medium text-red-700 dark:text-red-400">{{ $message }}</p>
                         @enderror
                         <button type="submit" wire:loading.attr="disabled"
-                            class="rounded-md bg-blue-600 px-3 py-1 font-medium text-white hover:bg-blue-500 disabled:opacity-50">
+                            class="rounded-md bg-blue-600 px-3 py-1 pointer-coarse:min-h-11 font-medium text-white hover:bg-blue-500 disabled:opacity-50">
                             {{ __('billing::account.manage.annual_term.further_year_action') }}
                         </button>
                     </form>
@@ -76,7 +76,7 @@
         <div class="rounded-xl border border-gray-200 bg-white p-6 shadow-sm dark:border-gray-800 dark:bg-gray-900">
             <p class="text-sm text-gray-600 dark:text-gray-300">{{ __('billing::account.manage.link_out.body') }}</p>
             <a href="{{ $linkOut }}" target="_blank" rel="noopener noreferrer"
-                class="mt-4 inline-flex rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-700 dark:bg-white dark:text-gray-900">
+                class="mt-4 inline-flex items-center rounded-lg bg-gray-900 px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium text-white hover:bg-gray-700 dark:bg-white dark:text-gray-900">
                 {{ __('billing::account.manage.link_out.action') }}
             </a>
         </div>
@@ -90,7 +90,7 @@
             </label>
             <input id="coupon-code" type="text" wire:model.blur="couponCode" autocomplete="off"
                 placeholder="{{ __('billing::account.coupon.placeholder') }}"
-                class="mt-2 w-full rounded-lg border border-gray-300 px-3 py-2 text-base sm:text-sm dark:border-gray-700 dark:bg-gray-950 dark:text-gray-100">
+                class="mt-2 w-full rounded-lg border border-gray-300 px-3 py-2 pointer-coarse:min-h-11 text-base sm:text-sm dark:border-gray-700 dark:bg-gray-950 dark:text-gray-100">
             @if ($couponStatus === 'applied')
                 <p role="status" class="mt-2 text-sm font-medium text-green-700 dark:text-green-400">{{ __('billing::account.coupon.applied') }}</p>
             @elseif ($couponStatus === 'invalid')
@@ -107,7 +107,7 @@
                 @foreach ($intervals as $choice)
                     <button type="button" aria-pressed="{{ $choice['selected'] ? 'true' : 'false' }}"
                         wire:click="$set('interval', '{{ $choice['value'] }}')" wire:key="interval-{{ $choice['value'] }}"
-                        class="rounded-md px-3 py-1.5 text-sm font-medium {{ $choice['selected'] ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900' : 'text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-800' }}">
+                        class="rounded-md px-3 py-1.5 pointer-coarse:min-h-11 text-sm font-medium {{ $choice['selected'] ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900' : 'text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-800' }}">
                         {{ $choice['label'] }}
                     </button>
                 @endforeach
@@ -157,17 +157,17 @@
                     @if ($canSwap)
                         @unless ($paused)
                             <button type="button" wire:click="preview('{{ $option['key'] }}')" wire:loading.attr="disabled"
-                                class="flex-1 rounded-lg px-4 py-2 text-sm font-medium disabled:opacity-50 sm:flex-none bg-gray-200 text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
+                                class="flex-1 rounded-lg px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium disabled:opacity-50 sm:flex-none bg-gray-200 text-gray-900 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-100 dark:hover:bg-gray-600">
                                 {{ __('billing::account.manage.preview') }}
                             </button>
                             <button type="button" wire:click="swap('{{ $option['key'] }}')" wire:loading.attr="disabled"
-                                class="flex-1 rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-700 disabled:opacity-50 sm:flex-none dark:bg-white dark:text-gray-900">
+                                class="flex-1 rounded-lg bg-gray-900 px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium text-white hover:bg-gray-700 disabled:opacity-50 sm:flex-none dark:bg-white dark:text-gray-900">
                                 {{ __('billing::account.manage.swap_to') }}
                             </button>
                         @endunless
                     @else
                         <button type="button" wire:click="subscribe('{{ $option['key'] }}')" wire:loading.attr="disabled"
-                            class="flex-1 rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-700 disabled:opacity-50 sm:flex-none dark:bg-white dark:text-gray-900">
+                            class="flex-1 rounded-lg bg-gray-900 px-4 py-2 pointer-coarse:min-h-11 text-sm font-medium text-white hover:bg-gray-700 disabled:opacity-50 sm:flex-none dark:bg-white dark:text-gray-900">
                             {{ __('billing::account.manage.subscribe') }}
                         </button>
                     @endif
@@ -190,7 +190,7 @@
                         <p class="text-sm text-gray-500 dark:text-gray-400">{{ $addon['price'] }}</p>
                     </div>
                     <button type="button" wire:click="purchaseAddon('{{ $addon['key'] }}')"
-                        class="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-500">
+                        class="rounded-lg bg-blue-600 px-3 py-1.5 pointer-coarse:min-h-11 text-sm font-medium text-white hover:bg-blue-500">
                         {{ __('billing::account.manage.addon_buy') }}
                     </button>
                 </div>

@@ -71,6 +71,31 @@ final readonly class LocalInvoiceCredit
             ->first();
     }
 
+    /**
+     * The invoice of the cycle a chargeback failed, found by the chargeback.
+     *
+     * The dunning collects such a cycle again under a payment of its own, and its order then names that payment and no
+     * longer the one the chargeback took back. The order keeps the chargeback until its reversal is handled, so a
+     * reversal finds the invoice by it: the provider's id of the chargeback, or of the payment where the provider named
+     * no chargeback.
+     */
+    public static function invoiceForChargeback(string $chargebackReference, string $paymentReference): ?InvoiceRecord
+    {
+        $order = Order::model()::query()
+            ->whereIn('chargeback_reference', [$chargebackReference, $paymentReference])
+            ->orderByDesc('id')
+            ->first();
+
+        if (! $order instanceof Order) {
+            return null;
+        }
+
+        return InvoiceRecord::model()::query()
+            ->where('order_id', $order->getKey())
+            ->whereNull('credited_invoice_id')
+            ->first();
+    }
+
     /** What the invoice stands credited at now. */
     public function standing(): int
     {

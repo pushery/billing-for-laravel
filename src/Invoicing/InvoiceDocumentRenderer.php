@@ -96,7 +96,7 @@ final readonly class InvoiceDocumentRenderer
         // A short receipt states the gross with its rate in one sum and names nobody. Splitting it into net
         // and tax, or printing an empty recipient block, would make a document that is deliberately
         // anonymous look like an incomplete invoice — and a reader would go looking for the missing name.
-        $itemised = $invoice->receipt_tier?->itemisesTax() ?? true;
+        $itemized = $invoice->receipt_tier?->itemisesTax() ?? true;
 
         // A margin-taxed document states no tax and no rate — stating either is treated as a separate
         // statement of tax, which the seller then owes on top of what they already owe on the margin. The
@@ -107,12 +107,9 @@ final readonly class InvoiceDocumentRenderer
 
         if ($margin) {
             $this->margins->assertNoStatedTax($invoice);
-            $itemised = false;
+            $itemized = false;
         }
 
-        // Two statements rather than a ternary inside the array below, and the repository refuses the
-        // ternary for a measured reason: pcov cannot mark both arms of a multi-line one, so a `?:` there
-        // takes the file under the coverage floor with no test able to lift it.
         $marginNote = null;
 
         if ($margin && $invoice->taxation_basis instanceof TaxationBasis) {
@@ -123,8 +120,8 @@ final readonly class InvoiceDocumentRenderer
             'marginScheme' => $margin,
             'marginNote' => $marginNote,
             'seller' => $this->seller($invoice)->toArray(),
-            'buyer' => $itemised && is_array($invoice->buyer) ? $invoice->buyer : [],
-            'itemisesTax' => $itemised,
+            'buyer' => $itemized && is_array($invoice->buyer) ? $invoice->buyer : [],
+            'itemisesTax' => $itemized,
             // No rate at all on a margin document: naming the rate is itself a statement of tax.
             'taxRate' => $margin ? null : $this->rateLabel($invoice, $locale),
             'number' => $invoice->number ?? (string) $invoice->id,
@@ -174,7 +171,7 @@ final readonly class InvoiceDocumentRenderer
         return $collected;
     }
 
-    /** The single rate a short receipt states beside its gross, or null where the document itemises. */
+    /** The single rate a short receipt states beside its gross, or null where the document itemizes. */
     private function rateLabel(InvoiceRecord $invoice, string $locale): ?string
     {
         $bps = $invoice->tax_rate_bps;
