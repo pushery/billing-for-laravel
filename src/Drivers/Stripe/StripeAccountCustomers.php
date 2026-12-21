@@ -61,7 +61,7 @@ final readonly class StripeAccountCustomers
 
     /**
      * Return money from the balance of a customer of the account to the customer's bank, and answer with the refund's
-     * id, `re_…`, which every later report about it names.
+     * id, `rcb_…`, which every later report about it names.
      *
      * Stripe asks the customer for their bank details by email, at the address the customer carries on the account or
      * at $instructionsEmail, and waits 45 days for them. Without either address Stripe refuses the refund. Where the
@@ -73,7 +73,7 @@ final readonly class StripeAccountCustomers
      *
      * @param  Money  $amount  what goes back, at most what the balance holds in that currency
      * @param  array<string, string|int>  $metadata  values to keep with the refund, which each report about it carries
-     * @return string the refund's id on the account, `re_…`
+     * @return string the refund's id on the account, `rcb_…`
      *
      * @throws InvalidArgumentException when $customer is empty or $amount is not above zero, before anything reaches Stripe
      * @throws ApiErrorException when Stripe refuses the refund, such as for a customer it has no address to write to

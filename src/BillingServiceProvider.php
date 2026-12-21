@@ -394,7 +394,7 @@ final class BillingServiceProvider extends ServiceProvider
 
     /**
      * Whether the bundled migrations are registered automatically. Disable with
-     * self::ignoreMigrations() to publish and manage them in the host app instead.
+     * self::ignoreMigrations() to keep the tables in migrations of the host app instead.
      */
     public static bool $runsMigrations = true;
 
@@ -1193,7 +1193,7 @@ final class BillingServiceProvider extends ServiceProvider
         // Payments-only mode migrates the two tables it writes, named in PaymentsModeSchema, and full mode the
         // whole directory.
         if (self::$runsMigrations) {
-            $this->loadMigrationsFrom($this->paymentsOnly() ? $this->migrationFiles() : self::MIGRATIONS);
+            $this->loadMigrationsFrom($this->paymentsOnly() ? PaymentsModeSchema::migrationFiles(self::MIGRATIONS) : self::MIGRATIONS);
         }
 
         // A receipt from the counter is filed under the sale it documents, by an alias rather than a class name, and
@@ -1755,24 +1755,9 @@ final class BillingServiceProvider extends ServiceProvider
             __DIR__.'/../config/license.php' => $this->app->configPath('license.php'),
         ], ['billing', 'billing-config']);
 
-        // publishesMigrations (not publishes) rewrites each file with a fresh, monotonically increasing
-        // timestamp at publish time, so a consumer who publishes them never gets a dev-era prefix that could
-        // sort before one of their own migrations. The package still loadMigrationsFrom() the same directory
-        // for the zero-config case; a consumer who publishes should stop the auto-load with
-        // BillingServiceProvider::ignoreMigrations() to avoid running both copies.
-        //
-        // Published again after an update, only the migrations the update added are copied. The fresh timestamp
-        // means a copy no longer carries the name vendor:publish looks for, so a directory mapping copied every
-        // migration a second time, and `migrate` failed on the first table that already existed. Each migration
-        // is therefore registered on its own, onto the copy the host already holds where there is one, which
-        // vendor:publish leaves alone and `--force` rewrites in place.
-        //
-        // Payments-only mode publishes the migrations it runs and no others, so a host that publishes them gets the
-        // same two tables the auto-load would have created.
-        [$held, $missing] = $this->migrationsToPublish($this->migrationFiles(), $this->app->databasePath('migrations'));
-
-        $this->publishes($held, ['billing', 'billing-migrations']);
-        $this->publishesMigrations($missing, ['billing', 'billing-migrations']);
+        // The migrations have no group: they run from the package, and a published copy would run beside the file
+        // the package registers. A host that keeps the tables in migrations of its own calls ignoreMigrations() and
+        // copies the files of its mode from the package.
 
         $this->publishes([
             __DIR__.'/../resources/views' => $this->app->resourcePath('views/vendor/billing'),
@@ -1781,59 +1766,6 @@ final class BillingServiceProvider extends ServiceProvider
         $this->publishes([
             __DIR__.'/../lang' => $this->app->langPath('vendor/billing'),
         ], ['billing', 'billing-lang']);
-    }
-
-    /**
-     * The package's migrations, split into those the host already holds a copy of and those it does not.
-     *
-     * A copy is found by its name without the timestamp, the only part publishing changes, and is taken for one
-     * only where it names a table of this package: a host's own migration may carry a name as plain as
-     * `add_erasure_columns`, and taking it for the copy would keep the package's migration out of the host.
-     *
-     * @param  list<string>  $migrations  the files of the package's migrations
-     * @return array{0: array<string, string>, 1: array<string, string>} the held ones onto their copies, then the rest
-     */
-    private function migrationsToPublish(array $migrations, string $target): array
-    {
-        $copies = [];
-
-        foreach (glob($target.'/*.php') ?: [] as $file) {
-            $copies[$this->withoutTimestamp(basename($file))][] = $file;
-        }
-
-        $held = [];
-        $missing = [];
-
-        foreach ($migrations as $migration) {
-            $name = basename($migration);
-            $copy = array_find(
-                $copies[$this->withoutTimestamp($name)] ?? [],
-                static fn (string $file): bool => str_contains((string) file_get_contents($file), 'billing_'),
-            );
-
-            if ($copy === null) {
-                $missing[$migration] = $target.'/'.$name;
-            } else {
-                $held[$migration] = $copy;
-            }
-        }
-
-        return [$held, $missing];
-    }
-
-    /**
-     * The files of the migrations the configured mode runs: every one in the directory in full mode, and in
-     * payments-only mode the ones {@see PaymentsModeSchema} names.
-     *
-     * @return list<string>
-     */
-    private function migrationFiles(): array
-    {
-        if ($this->paymentsOnly()) {
-            return PaymentsModeSchema::migrationFiles(self::MIGRATIONS);
-        }
-
-        return glob(self::MIGRATIONS.'/*.php') ?: [];
     }
 
     /** Whether a switch of the package's own configuration is on, which it is unless set to false. */
@@ -1919,12 +1851,6 @@ final class BillingServiceProvider extends ServiceProvider
     private function paymentsOnly(): bool
     {
         return $this->app->make(BillingManager::class)->paymentsOnly();
-    }
-
-    /** A migration's file name without the timestamp it is ordered by. */
-    private function withoutTimestamp(string $file): string
-    {
-        return preg_replace('/^\d{4}_\d{2}_\d{2}_\d{6}_/', '', $file) ?? $file;
     }
 
     /**

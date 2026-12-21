@@ -26,6 +26,12 @@ use Pushery\Billing\ValueObjects\PaymentMethodIssuer;
 final readonly class MollieEnabledPaymentMethods implements EnabledPaymentMethods
 {
     /**
+     * The methods a consumer pays with on credit: in installments, or later through a provider other than the shop.
+     * Klarna's pay-now method is a direct payment, and Billie lends to businesses only, so neither is one.
+     */
+    private const array CONSUMER_CREDIT = ['alma', 'in3', 'klarna', 'klarnapaylater', 'klarnasliceit', 'riverty'];
+
+    /**
      * @param  MollieApiClient  $client  the account's client, with its credential and test mode
      * @param  ?string  $profileId  the profile the methods are read on, which Mollie requires with an OAuth access token
      */
@@ -59,6 +65,7 @@ final readonly class MollieEnabledPaymentMethods implements EnabledPaymentMethod
                     $this->limitOf($method->minimumAmount),
                     $this->limitOf($method->maximumAmount),
                     $this->issuersOf($method->issuers),
+                    in_array($method->id, self::CONSUMER_CREDIT, true),
                 );
             }
         }

@@ -15,6 +15,7 @@ use Pushery\Billing\Contracts\NamesPaymentTransfer;
 use Pushery\Billing\Marketplace\RoutedChargeLedger;
 use Pushery\Billing\Models\MerchantCharge;
 use Pushery\Billing\Support\Concerns\BacksOffBetweenAttempts;
+use RuntimeException;
 
 /**
  * Writes onto a destination charge the transfer its share went out on, when the confirmation could not name it.
@@ -32,6 +33,14 @@ use Pushery\Billing\Support\Concerns\BacksOffBetweenAttempts;
  * The answer takes a provider call, and the confirmation runs inside the webhook's transaction. The effect names the
  * row, and this job asks once that transaction has committed. It re-reads the row and does nothing when a
  * reference is already there.
+ *
+ * ## Why it asks again
+ *
+ * Stripe captures a payment in the background by default, and then creates the transfer of a destination charge
+ * after the confirmation: the charge names none in `charge.succeeded` or `payment_intent.succeeded`, and Stripe fills
+ * it in a moment later. So a lookup that finds no transfer goes back to the queue with the package's backoff, and
+ * once every attempt has found none, the job fails with the payment and the row in its message, rather than
+ * leaving the row without its reference where nobody looks.
  */
 final class NameTransferOnConfirmation implements ShouldBeEncrypted, ShouldQueueAfterCommit
 {
@@ -69,6 +78,17 @@ final class NameTransferOnConfirmation implements ShouldBeEncrypted, ShouldQueue
 
         if ($transfer !== null) {
             $ledger->nameTransfer($charge, $transfer);
+
+            return;
         }
+
+        if ($this->attempts() < $this->tries) {
+            $waits = $this->backoff();
+            $this->release($waits[min($this->attempts(), count($waits)) - 1] ?? 0);
+
+            return;
+        }
+
+        $this->fail(new RuntimeException("The provider named no transfer for payment {$charge->charge_reference} after {$this->tries} attempts, so merchant charge {$charge->id} keeps an empty transfer reference."));
     }
 }

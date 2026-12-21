@@ -4,6 +4,40 @@ All notable changes to `pushery/billing-for-laravel` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.76.0] - 2026-12-21
+
+### ⚠️ Breaking
+
+- **The publish tag `billing-migrations` is gone, and the migrations run from the package.** The umbrella tag `billing` publishes the configuration, the views and the translations. `php artisan vendor:publish --tag=billing-migrations` reports that there is nothing to publish and writes no file. An application that runs the migrations from the package notices nothing. One that keeps the tables in migrations of its own calls `BillingServiceProvider::ignoreMigrations()` and copies the migrations of its mode from `vendor/pushery/billing-for-laravel/database/migrations/server` under their own names, as the installation page describes.
+
+  **Upgrade:** copies published with the tag stay as they are. A migration a later release adds, which the upgrade guide names, is copied from `vendor/pushery/billing-for-laravel/database/migrations/server` into `database/migrations`, renamed to start with the current date so that it runs after the copies, followed by `php artisan migrate`. A deploy script that publishes the tag can drop the call.
+
+### ✨ Added
+
+- **An open charge on the mandate can be paid on a payment page.** A charge the mandate could not pay waited for the owner's next paid cycle. On the Mollie driver, `PaysAChargeOnAPage::payOnAPage()` now opens a Mollie checkout for that same order, for what it still owes after the owner's credit, and returns the page's address as `checkout_url` in a `ClientIntent`. While the page's payment is open, the order is held for it: a second page is refused, and the owner's next paid cycle leaves it alone. A confirmed payment pays the order, raises its invoice and dispatches `ChargeOnTheMandatePaid` once, and a payment that fails, is canceled or expires opens the order again. The payment grants a mandate, which becomes the owner's default where they have none. A charge that is not open, or a reference without one, is refused with `ChargeNotPayableOnAPage`, whose `status` says which. On a Stripe install the contract is not bound.
+
+- **A payment method says whether it takes an amount, and whether paying with it is a credit to the consumer.** `EnabledPaymentMethod::takes()` answers for an amount, in the currency of each limit the provider states and inside it, so a page that read the list once asks it for each of its prices. `consumerCredit` is set for the methods a consumer pays with in installments or later through a provider other than the shop: Alma, in3, Klarna and Riverty at Mollie, and Affirm, Afterpay/Clearpay, Alma, Klarna, Scalapay, Sunbit and Zip at Stripe. `billing::checkout.credit_warning` holds the warning an advertisement for such a credit carries under Article 8(1) of Directive (EU) 2023/2225, in the wording the directive gives in each of the package's seven languages. The German one, "Achtung! Kreditaufnahme kostet Geld", is also the wording of No. 23e of the annex to section 3(3) UWG.
+
+- **A mandate an order gives by redirect reaches the order.** A webhook finds the owner of a provider customer on `billing.customer.model` and, new, on each model `billing.customer.models` lists, by the same column. An application whose order pays before the account it creates exists lists the order's model there. A mandate the order gives by redirect, such as on Mollie's first payment, is then stored for the order as its default and can be handed over to the account with `DirectDebitMandates::handOver()`. Before, the webhook found no owner and passed the mandate over. The customer model is asked first, and a customer that no listed model holds is still passed over.
+
+- **A shop's wallet domain can be checked again at Stripe.** `StripePaymentMethodDomains::validate()` has Stripe check a registered domain once the steps a wallet asks for are done, such as Apple Pay's verification file, and answers with the wallets as Stripe reports them then. A wallet Stripe left inactive when the domain was registered had no way back to active through the package. A domain the account does not have yet is registered.
+
+### 🔧 Changed
+
+- **`billing:rates:probe` and `billing:tax-rates:check` name where a redirect of the rate source points.** Neither follows a redirect, and an answer of HTTP 3xx was reported with its status and the first 200 bytes of the page only. The message names the `Location` of such an answer now, or says that it named none, so the output shows whether the service moved for good or sends a client elsewhere for a while.
+
+### 🐛 Fixed
+
+- **A destination charge gets its transfer reference when Stripe creates the transfer after the payment confirms.** Stripe captures a payment in the background by default, and the transfer of a destination charge then follows the confirmation by a moment. The lookup that writes the transfer onto the sale asked once and gave up when it found none, so such a sale kept an empty transfer reference, which the reconciliation against Stripe skips and a lost dispute cannot reverse. The lookup now asks again with the package's backoff, and once every attempt has found nothing, the queued job fails with the payment and the sale in its message.
+
+- **A mandate revoked on a Mollie install is announced once.** The Stripe driver's default effects run on every install, and its `RevokeMandate` told the owner of a revoked mandate beside the Mollie driver's `InvalidateRevokedMandate`, which takes the mandate out of use and tells the owner itself. A direct debit returned for a reason that ends the mandate therefore sent the owner two notices and wrote `payment_method.removed` twice, and once more for every further delivery of the same return. `RevokeMandate` now leaves the event to `InvalidateRevokedMandate` wherever that effect runs for it. A Stripe install hears of a removed payment method as before.
+
+- **A charge on the mandate whose abandoned claim is released is collected again.** `billing:release-claim` set such a charge to failed, as it sets a cycle, and nothing collects a charge on the mandate that has failed, so the owner was never charged for it. It now opens the charge again, as it does for a late fee, and the owner's next paid cycle collects it.
+
+- **`StripePaymentMethodDomains::register()` declares the exception Stripe throws.** Its docblock named only `InvalidArgumentException`, so static analysis took a catch of Stripe's `ApiErrorException` around the call for dead code, although Stripe throws it whenever it refuses the request or does not answer. The docblock names `ApiErrorException` now.
+
+- **`StripeAccountCustomers::refundBalance()` names the prefix Stripe gives the refund's id.** Its docblock said `re_…`, and Stripe names a refund from a customer's balance `rcb_…`. The docblock says `rcb_…` now.
+
 ## [0.75.0] - 2026-12-19
 
 ### ⚠️ Breaking
@@ -8951,7 +8985,8 @@ named — the range contained their changes without being exclusive to them, and
 - One subscription-state row per owner is enforced, and same-second out-of-order
   webhooks can no longer restore access to a canceled subscription.
 
-[Unreleased]: https://github.com/pushery/billing-for-laravel/compare/v0.75.0...HEAD
+[Unreleased]: https://github.com/pushery/billing-for-laravel/compare/v0.76.0...HEAD
+[0.76.0]: https://github.com/pushery/billing-for-laravel/compare/v0.75.0...v0.76.0
 [0.75.0]: https://github.com/pushery/billing-for-laravel/compare/v0.74.0...v0.75.0
 [0.74.0]: https://github.com/pushery/billing-for-laravel/compare/v0.73.0...v0.74.0
 [0.73.0]: https://github.com/pushery/billing-for-laravel/compare/v0.72.0...v0.73.0

@@ -45,20 +45,13 @@ php artisan vendor:publish --tag=billing-config
 ```
 
 The other groups have tags of their own: `billing-views` for the Blade views and `billing-lang` for
-the translations. `--tag=billing` publishes every group at once, the migrations included.
+the translations. `--tag=billing` publishes every group at once.
 
-The migrations load from the package as they are. To keep them in your application instead, decide it
-before the first `php artisan migrate`: published after the package has run its migrations, every copy
-carries a new name, and the next `migrate` stops at the first table that already exists. Call
-`\Pushery\Billing\BillingServiceProvider::ignoreMigrations()` in the `register()` method of your
-`AppServiceProvider` first, or `migrate` runs both copies. Then publish them once and run them:
-
-```bash
-php artisan vendor:publish --tag=billing-migrations
-php artisan migrate
-```
-
-After an update, the same command copies only the migrations the update added.
+The migrations load from the package as they are, and no tag publishes them. To keep them in your
+application instead, call `\Pushery\Billing\BillingServiceProvider::ignoreMigrations()` in the
+`register()` method of your `AppServiceProvider` and copy the files from
+`vendor/pushery/billing-for-laravel/database/migrations/server` into `database/migrations` under their
+own names. A migration a later release adds, which the upgrade guide names, is copied the same way.
 
 Key settings in `config/billing.php`:
 
