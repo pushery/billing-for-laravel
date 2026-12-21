@@ -467,11 +467,17 @@ return [
     | can find its owner, so a paying customer's plan is never synced. Set this to
     | your billable model before you take a real payment.
     |
+    | `models` names further models that own a provider customer on the same
+    | column, such as an order that pays before the account it creates exists. A
+    | webhook for one of their customers finds its owner there, after the
+    | customer model, so a mandate the order gives by redirect is stored for it.
+    |
     */
 
     'customer' => [
         'model' => env('BILLING_CUSTOMER_MODEL'),
         'column' => 'stripe_id',
+        'models' => [],
     ],
 
     /*

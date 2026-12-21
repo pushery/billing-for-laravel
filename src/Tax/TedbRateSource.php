@@ -86,8 +86,11 @@ final readonly class TedbRateSource
 
         if (! $response->successful()) {
             return new self([], '', sprintf(
-                'The rate source answered HTTP %d. First 200 bytes: %s',
+                'The rate source answered HTTP %d%s. First 200 bytes: %s',
                 $response->status(),
+                // A redirect is not followed, so the failure names where it points: the address of a service
+                // that moved for good, or of the page it sends a client to in the meantime.
+                $response->redirect() ? ', pointing to '.($response->header('Location') ?: 'no address') : '',
                 str_replace(["\n", "\r"], ' ', mb_substr($response->body(), 0, 200)),
             ));
         }

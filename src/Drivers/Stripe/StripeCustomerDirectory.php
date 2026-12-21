@@ -19,6 +19,10 @@ use Pushery\Billing\Contracts\CustomerDirectory;
  * soft-deleted or scoped to another tenant, and an invoice it finalizes or a payment it takes for that customer is
  * still this application's to record. The application's own view is asked first, so a row it shows wins over a
  * hidden one that carries the same reference.
+ *
+ * `billing.customer.models` names further models that own a provider customer on the same column, such as an order
+ * that pays before the account it creates exists. The customer model is asked first, then each of them in the order
+ * listed, the rows the application shows before the hidden ones. An entry that is no Eloquent model is passed over.
  */
 final readonly class StripeCustomerDirectory implements CustomerDirectory
 {
@@ -26,16 +30,45 @@ final readonly class StripeCustomerDirectory implements CustomerDirectory
 
     public function ownerForReference(string $customerReference): ?Model
     {
-        $model = $this->config->get('billing.customer.model');
-
-        if (! is_string($model) || ! is_a($model, Model::class, true)) {
-            return null;
-        }
-
+        $models = $this->models();
         $column = $this->config->get('billing.customer.column', 'stripe_id');
         $column = is_string($column) ? $column : 'stripe_id';
 
-        return $model::query()->where($column, $customerReference)->first()
-            ?? $model::query()->withoutGlobalScopes()->where($column, $customerReference)->first();
+        foreach ($models as $model) {
+            $owner = $model::query()->where($column, $customerReference)->first();
+
+            if ($owner instanceof Model) {
+                return $owner;
+            }
+        }
+
+        foreach ($models as $model) {
+            $owner = $model::query()->withoutGlobalScopes()->where($column, $customerReference)->first();
+
+            if ($owner instanceof Model) {
+                return $owner;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The customer model, then each further model, every one an Eloquent model and named once.
+     *
+     * @return list<class-string<Model>>
+     */
+    private function models(): array
+    {
+        $further = $this->config->get('billing.customer.models', []);
+        $models = [];
+
+        foreach ([$this->config->get('billing.customer.model'), ...(is_array($further) ? $further : [])] as $model) {
+            if (is_string($model) && is_a($model, Model::class, true) && ! in_array($model, $models, true)) {
+                $models[] = $model;
+            }
+        }
+
+        return $models;
     }
 }

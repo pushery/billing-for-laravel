@@ -29,9 +29,9 @@ use WeakMap;
  * end, so the value also goes back when the next migration starts and when the command ends. Under `migrate --pretend`
  * nothing runs, so nothing is read and nothing is put back. SQLite takes no such locks.
  *
- * Part of the public API, because the migrations this package publishes call it. Once published, a migration runs in
- * the host's own namespace, and a host that analyzes its migrations reads every call there into a class the package
- * marks internal as an error it cannot fix without editing a published file.
+ * Part of the public API, because the package's migrations call it. A host that keeps the tables in migrations of its
+ * own copies the files, the copies run in the host's own namespace, and a host that analyzes its migrations reads
+ * every call there into a class the package marks internal as an error it cannot fix without editing a copy.
  */
 final class MigrationLocks
 {

@@ -37,6 +37,7 @@ use Pushery\Billing\Contracts\OneTimeCharge;
 use Pushery\Billing\Contracts\PairsReadersByTheirCode;
 use Pushery\Billing\Contracts\PaymentCsp;
 use Pushery\Billing\Contracts\PaymentMethods;
+use Pushery\Billing\Contracts\PaysAChargeOnAPage;
 use Pushery\Billing\Contracts\PaysOutstandingInvoices;
 use Pushery\Billing\Contracts\PlanCatalog;
 use Pushery\Billing\Contracts\PreviewsSwaps;
@@ -277,6 +278,14 @@ final class MollieServiceProvider extends ServiceProvider
             $app->make(CanTransactMoney::class),
             $app->make(MarketplaceSaleContext::class),
             $app->make(CheckoutUrls::class),
+            self::webhookUrl($app->make(Repository::class)),
+        ));
+        // A charge on the mandate that is still open is paid on Mollie's hosted checkout as well, as a `first` payment for
+        // what the order still owes, so the same order is paid and the owner gains a mandate.
+        $this->app->bind(PaysAChargeOnAPage::class, static fn (Container $app): PaysAChargeOnAPage => new MollieChargePage(
+            $app->make(MollieApiClient::class),
+            $app->make(MollieCustomers::class),
+            $app->make(CanTransactMoney::class),
             self::webhookUrl($app->make(Repository::class)),
         ));
         // Erasing an owner deletes their customer at the provider only where the app asked for it, as on Stripe.

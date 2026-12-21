@@ -59,6 +59,12 @@ final readonly class StripeEnabledPaymentMethods implements EnabledPaymentMethod
         'zip' => 'Zip',
     ];
 
+    /**
+     * The methods a consumer pays with on credit: in installments, or later through a provider other than the shop.
+     * Billie lends to businesses only, so it is not one.
+     */
+    private const array CONSUMER_CREDIT = ['affirm', 'afterpay_clearpay', 'alma', 'klarna', 'scalapay', 'sunbit', 'zip'];
+
     public function __construct(private StripeClient $stripe) {}
 
     /**
@@ -70,7 +76,11 @@ final readonly class StripeEnabledPaymentMethods implements EnabledPaymentMethod
 
         foreach ($this->defaultConfiguration() as $id => $setting) {
             if (is_string($id) && $this->isShown($setting)) {
-                $enabled[] = new EnabledPaymentMethod($id, self::NAMES[$id] ?? ucwords(str_replace('_', ' ', $id)));
+                $enabled[] = new EnabledPaymentMethod(
+                    $id,
+                    self::NAMES[$id] ?? ucwords(str_replace('_', ' ', $id)),
+                    consumerCredit: in_array($id, self::CONSUMER_CREDIT, true),
+                );
             }
         }
 

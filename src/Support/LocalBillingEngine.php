@@ -1643,12 +1643,13 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
                 : $this->returnSpentCreditTo($this->ownerFor($locked->owner_type, $locked->owner_id), $locked);
 
             // A late fee goes back to open rather than to failed: failed is where a cycle waits for its retry, and
-            // a fee is retried by being open when the next cycle is paid. So is the rest of a period charged for a
-            // change inside it, and a chargeback collected again: as a failed order nothing would ever charge it.
+            // a fee is retried by being open when the next cycle is paid. So are the rest of a period charged for a
+            // change inside it, a chargeback collected again and a charge on the mandate: as a failed order nothing would
+            // ever charge them.
             //
             // An abandoned charge of the fallback is due again as the fallback, so the next tick charges the same mandate
             // under the same key and a payment the dead attempt may have created collapses onto it.
-            $locked->update($locked->isLateFee() || $locked->isLateInterest() || $locked->isProration() || $locked->isChargeback()
+            $locked->update($locked->isLateFee() || $locked->isLateInterest() || $locked->isProration() || $locked->isChargeback() || $locked->isChargeOnTheMandate()
                 ? ['status' => OrderStatus::Open]
                 : [
                     'status' => OrderStatus::Failed,

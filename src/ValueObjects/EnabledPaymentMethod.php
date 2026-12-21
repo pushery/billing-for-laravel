@@ -19,6 +19,8 @@ final readonly class EnabledPaymentMethod
      * @param  ?Money  $minimumAmount  the smallest amount the method takes, where the provider states one
      * @param  ?Money  $maximumAmount  the largest amount the method takes, null without a limit or where none is stated
      * @param  list<PaymentMethodIssuer>  $issuers  the banks or brands a customer picks from, for the methods that have them
+     * @param  bool  $consumerCredit  whether paying with the method is a credit to the consumer: installments, or a payment
+     *                                a provider other than the shop lets the consumer make later
      */
     public function __construct(
         public string $id,
@@ -27,5 +29,21 @@ final readonly class EnabledPaymentMethod
         public ?Money $minimumAmount = null,
         public ?Money $maximumAmount = null,
         public array $issuers = [],
+        public bool $consumerCredit = false,
     ) {}
+
+    /**
+     * Whether the method takes this amount: in the currency of each limit the provider states, and inside it.
+     *
+     * A limit that is not stated narrows nothing. Stripe states none, so every amount passes there, and Stripe applies
+     * the limits of the method when it creates the payment.
+     */
+    public function takes(Money $amount): bool
+    {
+        $minimum = $this->minimumAmount;
+        $maximum = $this->maximumAmount;
+
+        return (! $minimum instanceof Money || ($minimum->currency === $amount->currency && $amount->greaterThanOrEqual($minimum)))
+            && (! $maximum instanceof Money || ($maximum->currency === $amount->currency && $amount->lessThanOrEqual($maximum)));
+    }
 }
