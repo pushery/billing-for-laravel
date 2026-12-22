@@ -21,7 +21,8 @@ use Stripe\Exception\ApiErrorException;
  *
  * Money can stay on that balance: a transfer that arrives after its payment was canceled, the part of a payment that
  * had arrived when the payment was canceled, a refund of a payment made from the balance. Each movement of the balance
- * arrives as an `AccountCustomerBalanceChanged`, and refundBalance() returns such money to the customer's bank.
+ * arrives as an `AccountCustomerBalanceChanged`, balance() reads what the balance holds, and refundBalance() returns
+ * such money to the customer's bank.
  */
 final readonly class StripeAccountCustomers
 {
@@ -32,10 +33,14 @@ final readonly class StripeAccountCustomers
      * which {@see StripeAccountSetup::missingRights()} asks for. An application that offers a bank transfer asks for it
      * when it connects the account; without it Stripe refuses the creation with a permission error.
      *
+     * $reconciliation says how Stripe applies the money of a bank transfer that arrives on the customer's balance. A
+     * customer created without it follows the default of the account, and on an account that leaves the money to the
+     * merchant, a transfer pays for nothing until the merchant applies it in Stripe's dashboard.
+     *
      * @param  array<string, string|int>  $metadata  values to keep with the customer, such as the shop and your own id
      * @return string the customer's id on the account, `cus_…`
      */
-    public function create(PaymentAccount $account, ?PaymentAddress $address = null, array $metadata = [], ?string $idempotencyKey = null): string
+    public function create(PaymentAccount $account, ?PaymentAddress $address = null, array $metadata = [], ?string $idempotencyKey = null, ?StripeCashBalanceReconciliation $reconciliation = null): string
     {
         $name = trim(implode(' ', array_filter([$address?->givenName, $address?->familyName], is_string(...))));
         $location = array_filter([
@@ -53,6 +58,7 @@ final readonly class StripeAccountCustomers
             'phone' => $address?->phone,
             'address' => $location === [] ? null : $location,
             'metadata' => $metadata === [] ? null : $metadata,
+            'cash_balance' => $reconciliation instanceof StripeCashBalanceReconciliation ? ['settings' => ['reconciliation_mode' => $reconciliation->value]] : null,
         ], $this->isGiven(...));
 
         // @phpstan-ignore argument.type (the SDK's generated shape cannot express a payload assembled at run time)
@@ -95,6 +101,40 @@ final readonly class StripeAccountCustomers
 
         // @phpstan-ignore argument.type (the SDK's generated shape cannot express a payload assembled at run time)
         return $this->client($account)->refunds->create($params, $idempotencyKey === null ? [] : ['idempotency_key' => $idempotencyKey])->id;
+    }
+
+    /**
+     * What the balance of a customer of the account holds: one amount for each currency that holds money, ordered by
+     * currency code, and an empty list where it holds none.
+     *
+     * Money that arrived while a payment was open and that Stripe never applied to it, as on a customer whose money
+     * the merchant applies by hand, is still on the balance after the payment is canceled, and no movement of the
+     * balance names it again. Reading the balance after a cancellation finds it, and refundBalance() returns it. A
+     * restricted key reads the balance only with the right {@see StripeAccountRight::CustomersRead}.
+     *
+     * @return list<Money>
+     *
+     * @throws InvalidArgumentException when $customer is empty, before anything reaches Stripe
+     * @throws ApiErrorException when Stripe refuses the read, such as for a customer the account does not have
+     */
+    public function balance(PaymentAccount $account, string $customer): array
+    {
+        if (trim($customer) === '') {
+            throw new InvalidArgumentException("Reading a customer's balance needs the customer's id.");
+        }
+
+        $available = $this->client($account)->customers->retrieveCashBalance($customer)->available?->toArray() ?? [];
+        $held = [];
+
+        foreach ($available as $currency => $amount) {
+            if (is_int($amount) && $amount > 0) {
+                $held[] = StripeAmount::toMoney($amount, (string) $currency);
+            }
+        }
+
+        usort($held, static fn (Money $a, Money $b): int => strcmp($a->currency, $b->currency));
+
+        return $held;
     }
 
     private function client(PaymentAccount $account): TimedStripeClient

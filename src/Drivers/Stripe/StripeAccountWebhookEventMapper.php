@@ -14,6 +14,7 @@ use Pushery\Billing\Enums\ChargebackOutcome;
 use Pushery\Billing\Events\AccountCustomerBalanceChanged;
 use Pushery\Billing\Events\AccountCustomerBalanceRefundChanged;
 use Pushery\Billing\Events\AccountPaymentChanged;
+use Pushery\Billing\Exceptions\AccountWebhookUnreadable;
 use Pushery\Billing\ValueObjects\ChargeOptions;
 use Pushery\Billing\ValueObjects\Money;
 use Pushery\Billing\ValueObjects\PaymentChargeback;
@@ -23,7 +24,6 @@ use Stripe\Exception\InvalidRequestException;
 use Stripe\Exception\PermissionException;
 use Stripe\Exception\RateLimitException;
 use Stripe\StripeClient;
-use UnexpectedValueException;
 
 /**
  * Reports the signed events about the payments of one Stripe payment account as AccountPaymentChanged.
@@ -110,7 +110,7 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
      *
      * @return iterable<AccountPaymentChanged|AccountCustomerBalanceChanged|AccountCustomerBalanceRefundChanged>
      *
-     * @throws UnexpectedValueException where Stripe states an event, a payment or a dispute in a way the package cannot read
+     * @throws AccountWebhookUnreadable where Stripe states an event, a payment, a dispute or a movement of a balance under a status the package does not know or in a way it cannot read
      */
     public function map(Request $request): iterable
     {
@@ -233,7 +233,7 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
     {
         return is_string($intentId) && $intentId !== ''
             ? $this->ofIntentReference($intentId)
-            : throw new UnexpectedValueException("Stripe reported {$type} for a payment intent without an id the package can read.");
+            : throw AccountWebhookUnreadable::unreadableField("Stripe reported {$type} for a payment intent without an id the package can read.", 'id');
     }
 
     /**
@@ -247,7 +247,7 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
         $id = $intent['id'] ?? null;
 
         if (! is_string($id) || $id === '') {
-            throw new UnexpectedValueException('Stripe answered a payment intent without an id the package can read.');
+            throw AccountWebhookUnreadable::unreadableField('Stripe answered a payment intent without an id the package can read.', 'id');
         }
 
         $amount = $this->amountOfThePayment($id, $intent);
@@ -317,9 +317,9 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
             'expired' => $this->ofExpiredSession($session),
             'complete' => is_string($intent) && $intent !== ''
                 ? $this->ofIntentReference($intent)
-                : throw new UnexpectedValueException("Stripe answered the completed Checkout Session {$sessionId} without a payment intent the package can read."),
+                : throw AccountWebhookUnreadable::unreadableField("Stripe answered the completed Checkout Session {$sessionId} without a payment intent the package can read.", 'payment_intent'),
             'open' => null,
-            default => throw new UnexpectedValueException("Stripe answered the Checkout Session {$sessionId} ".$this->unknownStatus($status).'.'),
+            default => throw $this->unknownStatus("Stripe answered the Checkout Session {$sessionId}", $status),
         };
     }
 
@@ -343,7 +343,7 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
             'requires_payment_method' => is_array($intent['last_payment_error'] ?? null) ? $this->ofIntent($intent, AccountPaymentStatus::Failed) : null,
             'requires_action' => StripeBankTransfer::instructions($intent) instanceof PaymentInstructions ? $this->ofIntent($intent, AccountPaymentStatus::Pending) : null,
             'requires_confirmation' => null,
-            default => throw new UnexpectedValueException("Stripe answered payment intent {$intentId} ".$this->unknownStatus($status).'.'),
+            default => throw $this->unknownStatus("Stripe answered payment intent {$intentId}", $status),
         };
     }
 
@@ -366,7 +366,14 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
         if (! is_string($id) || $id === '' || ! is_int($total) || ! is_string($currency) || $currency === '') {
             $named = is_string($id) && $id !== '' ? $id : 'without an id';
 
-            throw new UnexpectedValueException("Stripe reported the expired Checkout Session {$named} without an amount and a currency the package can read.");
+            throw AccountWebhookUnreadable::unreadableField(
+                "Stripe reported the expired Checkout Session {$named} without an amount and a currency the package can read.",
+                match (true) {
+                    ! is_string($id) || $id === '' => 'id',
+                    ! is_int($total) => 'amount_total',
+                    default => 'currency',
+                },
+            );
         }
 
         $amount = StripeAmount::toMoney($total, $currency);
@@ -406,7 +413,7 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
 
         $object = is_string($objectId) && $objectId !== '' ? $objectId : 'an object without an id';
 
-        throw new UnexpectedValueException("Stripe reported {$type} for {$object} without a payment intent the package can read.");
+        throw AccountWebhookUnreadable::unreadableField("Stripe reported {$type} for {$object} without a payment intent the package can read.", 'payment_intent');
     }
 
     /**
@@ -426,7 +433,7 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
         $refundedMinor = is_array($charge) ? ($charge['amount_refunded'] ?? null) : null;
 
         if (! is_int($refundedMinor)) {
-            throw new UnexpectedValueException("Stripe answered payment intent {$intentId} without a latest charge and an amount refunded the package can read.");
+            throw AccountWebhookUnreadable::unreadableField("Stripe answered payment intent {$intentId} without a latest charge and an amount refunded the package can read.", 'latest_charge.amount_refunded');
         }
 
         $refunded = StripeAmount::toMoney($refundedMinor, $amount->currency);
@@ -600,7 +607,7 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
         }
 
         if (! is_string($id) || $id === '') {
-            throw new UnexpectedValueException('Stripe reported a dispute without an id the package can read.');
+            throw AccountWebhookUnreadable::unreadableField('Stripe reported a dispute without an id the package can read.', 'id');
         }
 
         // An amount the package cannot read leaves the chargeback without one rather than out of the list, and a status
@@ -683,12 +690,22 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
         $created = $movement['created'] ?? null;
 
         if (! is_string($id) || $id === '') {
-            throw new UnexpectedValueException('Stripe reported a customer balance transaction without an id the package can read.');
+            throw AccountWebhookUnreadable::unreadableField('Stripe reported a customer balance transaction without an id the package can read.', 'id');
         }
 
         if (! is_string($type) || $type === '' || ! is_string($customer) || $customer === '' || ! is_string($currency) || $currency === ''
             || ! is_int($net) || ! is_int($ending) || ! is_int($created)) {
-            throw new UnexpectedValueException("Stripe reported the customer balance transaction {$id} without a type, a customer, a currency, its amounts and a moment the package can read.");
+            throw AccountWebhookUnreadable::unreadableField(
+                "Stripe reported the customer balance transaction {$id} without a type, a customer, a currency, its amounts and a moment the package can read.",
+                match (true) {
+                    ! is_string($type) || $type === '' => 'type',
+                    ! is_string($customer) || $customer === '' => 'customer',
+                    ! is_string($currency) || $currency === '' => 'currency',
+                    ! is_int($net) => 'net_amount',
+                    ! is_int($ending) => 'ending_balance',
+                    default => 'created',
+                },
+            );
         }
 
         $details = $movement[$type] ?? null;
@@ -758,12 +775,20 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
         $metadata = $refund['metadata'] ?? null;
 
         if (! is_string($id) || $id === '') {
-            throw new UnexpectedValueException('Stripe reported a return from a customer balance without an id the package can read.');
+            throw AccountWebhookUnreadable::unreadableField('Stripe reported a return from a customer balance without an id the package can read.', 'id');
         }
 
-        // returnsABalance() has read the customer before this is reached, so the check of it only narrows its type.
+        // returnsABalance() has read the customer before this is reached, so the check of it only narrows its type,
+        // and the field a refusal names is one of the other three.
         if (! is_string($status) || $status === '' || ! is_int($amount) || ! is_string($currency) || $currency === '' || ! is_string($customer)) {
-            throw new UnexpectedValueException("Stripe reported the return {$id} from a customer balance without a status, an amount and a currency the package can read.");
+            throw AccountWebhookUnreadable::unreadableField(
+                "Stripe reported the return {$id} from a customer balance without a status, an amount and a currency the package can read.",
+                match (true) {
+                    ! is_string($status) || $status === '' => 'status',
+                    ! is_int($amount) => 'amount',
+                    default => 'currency',
+                },
+            );
         }
 
         $kept = [];
@@ -810,16 +835,20 @@ final readonly class StripeAccountWebhookEventMapper implements NamesAnotherIdOf
     private function amountOfThePayment(string $intentId, array $intent): Money
     {
         return $this->moneyOf($intent)
-            ?? throw new UnexpectedValueException("Stripe answered payment intent {$intentId} without an amount and a currency the package can read.");
+            ?? throw AccountWebhookUnreadable::unreadableField("Stripe answered payment intent {$intentId} without an amount and a currency the package can read.", is_int($intent['amount'] ?? null) ? 'currency' : 'amount');
     }
 
     /**
-     * The end of a message about a status the package does not know, with Stripe's word for it where it names one.
+     * The refusal of a payment under a status the package does not know, with Stripe's word for it, or of one without a
+     * status the package can read.
      *
+     * @param  string  $named  the start of the message, which names the payment
      * @param  mixed  $status  the field as the event's object hands it over, read for the message before its type is known
      */
-    private function unknownStatus(mixed $status): string
+    private function unknownStatus(string $named, mixed $status): AccountWebhookUnreadable
     {
-        return is_string($status) && $status !== '' ? "with the status `{$status}`, which the package does not know" : 'without a status the package can read';
+        return is_string($status) && $status !== ''
+            ? AccountWebhookUnreadable::unknownStatus("{$named} with the status `{$status}`, which the package does not know.", $status)
+            : AccountWebhookUnreadable::unreadableField("{$named} without a status the package can read.", 'status');
     }
 }

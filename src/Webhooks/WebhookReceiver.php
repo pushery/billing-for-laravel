@@ -15,8 +15,10 @@ use Pushery\Billing\Contracts\IdentifiesCustomer;
 use Pushery\Billing\Contracts\NamesThePayment;
 use Pushery\Billing\Contracts\WebhookEventMapper;
 use Pushery\Billing\Contracts\WebhookVerifier;
+use Pushery\Billing\Events\AccountDeliveryUnreadable;
 use Pushery\Billing\Events\BillingDomainEvent;
 use Pushery\Billing\Events\WebhookDeliveryRefused;
+use Pushery\Billing\Exceptions\AccountWebhookUnreadable;
 use Pushery\Billing\Models\BillingWebhookEvent;
 use Pushery\Billing\Support\BillingManager;
 use Pushery\Billing\Support\WebhookEventLedger;
@@ -96,10 +98,16 @@ final readonly class WebhookReceiver
             $this->deliveries->namePaymentOf($delivery, $this->mapper, $request);
         }
 
-        foreach ($this->mapper->map($request) as $event) {
-            $this->attribute($delivery, $event);
+        try {
+            foreach ($this->mapper->map($request) as $event) {
+                $this->attribute($delivery, $event);
 
-            $this->registry->dispatch($event, $delivery);
+                $this->registry->dispatch($event, $delivery);
+            }
+        } catch (AccountWebhookUnreadable $unreadable) {
+            $this->announceUnreadable($delivery, $unreadable);
+
+            throw $unreadable;
         }
 
         $this->deliveries->markHandled($delivery);
@@ -124,6 +132,30 @@ final readonly class WebhookReceiver
 
         if ($owner instanceof Model) {
             $this->deliveries->attachOwner($delivery, $owner);
+        }
+    }
+
+    /**
+     * Tell the application about a delivery the mapper could not read, before the refusal answers the provider with an
+     * error. A listener that throws is logged and leaves the refusal as it is, so the provider still delivers it again.
+     */
+    private function announceUnreadable(BillingWebhookEvent $delivery, AccountWebhookUnreadable $unreadable): void
+    {
+        try {
+            Event::dispatch(new AccountDeliveryUnreadable(
+                $this->providerName(),
+                $this->accountReference,
+                $delivery->event_id,
+                $delivery->payment_reference,
+                $delivery->payment_alias,
+                $unreadable->reason,
+                $unreadable->status,
+                $unreadable->field,
+            ));
+        } catch (Throwable $listener) {
+            Log::warning('billing: a listener threw while an unreadable webhook delivery was announced', [
+                'reason' => $listener->getMessage(),
+            ]);
         }
     }
 

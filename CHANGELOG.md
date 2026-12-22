@@ -4,6 +4,26 @@ All notable changes to `pushery/billing-for-laravel` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.77.0] - 2026-12-22
+
+### ✨ Added
+
+- **A delivery to a payment account that the package cannot read is announced.** Before the receiver answers such a delivery with an error, it dispatches `AccountDeliveryUnreadable` with the provider, the account, the key the delivery is recorded under, the payment the delivery names and the reason. Stripe delivers it again, and the event comes again with each redelivery, so an application learns of it without reading the table of deliveries.
+
+- **A refusal of the Stripe account webhooks carries its reason.** The mapper of an account's webhooks and `AccountWebhooks::read()` throw `AccountWebhookUnreadable`, an `UnexpectedValueException`, so a catcher of that class still catches it. `reason` is `UnreadableReason::UnknownStatus`, with Stripe's word for the status in `status`, or `UnreadableReason::UnreadableField`, with the field in `field`.
+
+- **The balance of a customer of a Stripe payment account can be read.** `StripeAccountCustomers::balance()` answers with what the balance holds, one `Money` for each currency that holds money. Money that arrived while a payment was open and that Stripe never applied to it stays on the balance after the payment is canceled, and no movement of the balance names it again. Reading the balance after the cancellation finds it, and `refundBalance()` returns it. A restricted key reads the balance with the right `customers_read`, the new `StripeAccountRight::CustomersRead`.
+
+- **A customer of a Stripe payment account can be created with the way Stripe applies the money on its balance.** `StripeAccountCustomers::create()` takes `reconciliation:`, `StripeCashBalanceReconciliation::Automatic` or `StripeCashBalanceReconciliation::Manual`. A customer created without it follows the default of the account, and on an account that leaves the money to the merchant, a bank transfer pays for nothing until the merchant applies it in Stripe's dashboard.
+
+### 🔧 Changed
+
+- **`StripeAccountSetup::missingRights()` asks for `customers_read` as well when it is given no list.** A restricted key that may neither read nor write customers is named with both rights now. A key the previous version found complete stays complete, because Stripe's write permission includes reading. An application with a `match` over `StripeAccountRight`, or with a text of its own for each right, adds the new case, or passes the list of the rights it uses.
+
+### 📚 Documentation
+
+- **The upgrade guide has a section for 0.19.0, and corrects three statements about other versions.** 0.19.0 renamed `StartsSubscriptions::subscribe()` to `start()`, and the guide left that out. The arguments six value objects and events gained with 0.14.0 are optional, where the guide called them required. The tax-standing hold refuses nobody until its date is set, unless the configured `billing.tax_profile` requires the hold. And with 0.76.0 the tag `billing` stopped publishing the migrations as well.
+
 ## [0.76.0] - 2026-12-21
 
 ### ⚠️ Breaking
@@ -8985,7 +9005,8 @@ named — the range contained their changes without being exclusive to them, and
 - One subscription-state row per owner is enforced, and same-second out-of-order
   webhooks can no longer restore access to a canceled subscription.
 
-[Unreleased]: https://github.com/pushery/billing-for-laravel/compare/v0.76.0...HEAD
+[Unreleased]: https://github.com/pushery/billing-for-laravel/compare/v0.77.0...HEAD
+[0.77.0]: https://github.com/pushery/billing-for-laravel/compare/v0.76.0...v0.77.0
 [0.76.0]: https://github.com/pushery/billing-for-laravel/compare/v0.75.0...v0.76.0
 [0.75.0]: https://github.com/pushery/billing-for-laravel/compare/v0.74.0...v0.75.0
 [0.74.0]: https://github.com/pushery/billing-for-laravel/compare/v0.73.0...v0.74.0
