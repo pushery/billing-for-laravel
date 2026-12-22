@@ -102,7 +102,7 @@ final readonly class RoutedRefundCorrector
         // Which line of the settlement this charge is, where the settlement carries more than one.
         //
         // A collective document settles a month, so its header states no commission, no rate and no fan
-        // gross — a month has one of none of those. Everything below reads exactly those off `$settlement`.
+        // gross — a month has no single one of those. Everything below reads exactly those off `$settlement`.
         // The line states them, and `lineSettling()` is the one place that lookup lives, because the
         // correcting document needs the same line for its frozen characteristics.
         //

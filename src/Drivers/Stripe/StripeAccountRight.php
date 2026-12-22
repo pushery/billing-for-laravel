@@ -44,4 +44,10 @@ enum StripeAccountRight: string
      * balance, such as a bank transfer on Stripe's checkout page.
      */
     case CustomersWrite = 'customers_write';
+
+    /**
+     * Reading the balance of a customer of the account, with {@see StripeAccountCustomers::balance()}, to find money
+     * that stayed on it.
+     */
+    case CustomersRead = 'customers_read';
 }

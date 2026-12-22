@@ -699,7 +699,7 @@ class InvoiceRecord extends Model
      * ## Why a line and not the header
      *
      * A collective settlement carries a month, so its header states no archetype, no commission and no
-     * rate — a month has one of none of those. The line does. A per-transaction settlement keeps them on
+     * rate — a month has no single one of those. The line does. A per-transaction settlement keeps them on
      * its header because there the header is the line, which is why that case answers null here and its
      * readers fall back to the header without a special case.
      *

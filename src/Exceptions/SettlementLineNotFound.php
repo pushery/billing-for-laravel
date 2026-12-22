@@ -12,7 +12,7 @@ use RuntimeException;
  * ## Why this is loud rather than answered from the header
  *
  * A collective settlement carries a month. Its header states no commission, no rate and no archetype,
- * because a month has one of none of those — and a correction of one transaction out of it reads exactly
+ * because a month has no single one of those — and a correction of one transaction out of it reads exactly
  * those off the line the transaction became.
  *
  * So when the charge-side link points at such a document and no line names the charge, the two records
