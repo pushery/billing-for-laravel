@@ -14,6 +14,7 @@ use Pushery\Billing\Contracts\CustomerRegistry;
 use Pushery\Billing\Contracts\EnsuresProviderCustomer;
 use Pushery\Billing\Exceptions\CustomerBelongsToAnotherProvider;
 use Pushery\Billing\Exceptions\MollieNotConfigured;
+use Pushery\Billing\Support\AsciiAddress;
 
 /**
  * The Mollie customer behind a billable — read from the owner's own row, created there on first use.
@@ -70,9 +71,12 @@ final readonly class MollieCustomers implements CustomerRegistry, EnsuresProvide
             return $reference;
         }
 
+        $email = $this->stringAttribute($billable, 'email');
+
         $customer = MollieValue::narrow($this->client->send(new CreateCustomerRequest(
             name: $this->stringAttribute($billable, 'name'),
-            email: $this->stringAttribute($billable, 'email'),
+            // The domain in ASCII, `xn--bcher-kva.de` for `bücher.de`: Mollie refuses any other.
+            email: $email === null ? null : AsciiAddress::of($email),
         )), Customer::class);
 
         // Narrowed as its own step rather than inside the expression below: version 3 of the SDK declares

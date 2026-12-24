@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pushery\Billing\Events;
 
 use Pushery\Billing\Contracts\IdentifiesCustomer;
+use Pushery\Billing\Contracts\NamesTheOwnerType;
 use Pushery\Billing\Contracts\ReadsRefunds;
 use Pushery\Billing\ValueObjects\Money;
 
@@ -27,7 +28,7 @@ use Pushery\Billing\ValueObjects\Money;
  *
  * An exception a listener throws is reported.
  */
-final readonly class SecondPaymentRefundFailed implements BillingDomainEvent, IdentifiesCustomer
+final readonly class SecondPaymentRefundFailed implements BillingDomainEvent, IdentifiesCustomer, NamesTheOwnerType
 {
     public function __construct(
         /** The key of the billable model that paid twice, or empty for a refund an earlier release handed to the queue. */
@@ -42,5 +43,23 @@ final readonly class SecondPaymentRefundFailed implements BillingDomainEvent, Id
         public bool $refused,
         /** The provider's reason for the refusal, where it gave one. */
         public ?string $reason = null,
+        /** The morph class of that model, or null for a refund an earlier release handed to the queue. */
+        public ?string $ownerType = null,
     ) {}
+
+    /**
+     * Restores an event a job queued before the owner's type was named, as one that names none.
+     *
+     * @param  array{customerReference: string, amount: Money, reference: string, disputeReference: string, refused: bool, reason?: ?string, ownerType?: ?string}  $data
+     */
+    public function __unserialize(array $data): void
+    {
+        $this->customerReference = $data['customerReference'];
+        $this->amount = $data['amount'];
+        $this->reference = $data['reference'];
+        $this->disputeReference = $data['disputeReference'];
+        $this->refused = $data['refused'];
+        $this->reason = $data['reason'] ?? null;
+        $this->ownerType = $data['ownerType'] ?? null;
+    }
 }

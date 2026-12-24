@@ -11,6 +11,7 @@ use Pushery\Billing\Enums\DeclarationStatus;
 use Pushery\Billing\Models\CancellationDeclaration;
 use Pushery\Billing\Models\WithdrawalDeclaration;
 use Pushery\Billing\Notifications\DeclarationAwaitingReviewNotification;
+use Pushery\Billing\Support\AsciiAddress;
 
 /**
  * Tells the operator about a declaration that waits for a person.
@@ -30,7 +31,7 @@ final readonly class DeclarationReview
 
         $address = Container::getInstance()->make(Repository::class)->get('billing.consumer_rights.declaration_review_address');
 
-        if (! is_string($address) || filter_var(trim($address), FILTER_VALIDATE_EMAIL) === false) {
+        if (! is_string($address) || ! AsciiAddress::isValid(trim($address))) {
             return;
         }
 

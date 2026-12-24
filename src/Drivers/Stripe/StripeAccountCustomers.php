@@ -37,10 +37,14 @@ final readonly class StripeAccountCustomers
      * customer created without it follows the default of the account, and on an account that leaves the money to the
      * merchant, a transfer pays for nothing until the merchant applies it in Stripe's dashboard.
      *
+     * $locale names the customer's language as the application writes it, `de` or `de_AT`. Stripe writes its mails to the
+     * customer in it, and without it in the default language the account has set for them. A locale that is no language
+     * is left out.
+     *
      * @param  array<string, string|int>  $metadata  values to keep with the customer, such as the shop and your own id
      * @return string the customer's id on the account, `cus_…`
      */
-    public function create(PaymentAccount $account, ?PaymentAddress $address = null, array $metadata = [], ?string $idempotencyKey = null, ?StripeCashBalanceReconciliation $reconciliation = null): string
+    public function create(PaymentAccount $account, ?PaymentAddress $address = null, array $metadata = [], ?string $idempotencyKey = null, ?StripeCashBalanceReconciliation $reconciliation = null, ?string $locale = null): string
     {
         $name = trim(implode(' ', array_filter([$address?->givenName, $address?->familyName], is_string(...))));
         $location = array_filter([
@@ -57,6 +61,7 @@ final readonly class StripeAccountCustomers
             'email' => $address?->email,
             'phone' => $address?->phone,
             'address' => $location === [] ? null : $location,
+            'preferred_locales' => StripeCustomerLocales::of([$locale]),
             'metadata' => $metadata === [] ? null : $metadata,
             'cash_balance' => $reconciliation instanceof StripeCashBalanceReconciliation ? ['settings' => ['reconciliation_mode' => $reconciliation->value]] : null,
         ], $this->isGiven(...));

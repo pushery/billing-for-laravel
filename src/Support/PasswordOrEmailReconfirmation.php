@@ -35,11 +35,12 @@ final class PasswordOrEmailReconfirmation implements ReconfirmsIdentity
         }
 
         // Trimmed of whitespace, a non-breaking or invisible space a paste brings along included, and compared
-        // case-insensitively in constant time, so a mismatch reveals nothing through timing.
+        // case-insensitively in constant time, so a mismatch reveals nothing through timing. A domain with an umlaut
+        // counts in both of its forms, because the browser decides which one arrives.
         $email = $actor->getAttribute('email');
 
         return is_string($email) && $email !== ''
-            && hash_equals(mb_strtolower($email), mb_strtolower(Str::trim($credential)));
+            && hash_equals(AsciiAddress::of(mb_strtolower($email)), AsciiAddress::of(mb_strtolower(Str::trim($credential))));
     }
 
     /** The account's password hash, or null for an account that signs in without one. */

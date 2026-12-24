@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Pushery\Billing\Drivers\Stripe;
 
 use Illuminate\Contracts\Config\Repository;
+use Illuminate\Contracts\Translation\HasLocalePreference;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Lang;
 use Pushery\Billing\Contracts\CustomerRegistry;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Exception\RateLimitException;
@@ -37,8 +39,8 @@ final readonly class StripeCustomerRegistry implements CustomerRegistry
 
     /**
      * The billable's Stripe customer reference, creating the customer when there is none. A new customer
-     * is stamped with the billable's email and name (so the invoice and the receipt are not anonymous)
-     * and a back-reference to the owner, and its id is persisted on the reference column.
+     * is stamped with the billable's email and name (so the invoice and the receipt are not anonymous),
+     * with its language and with a back-reference to the owner, and its id is persisted on the reference column.
      *
      * Two first checkouts of one owner at once would each create a customer, and the second write would leave
      * the first customer, and every webhook about it, without an owner. So a stored owner's row is read again
@@ -80,6 +82,7 @@ final readonly class StripeCustomerRegistry implements CustomerRegistry
         $customer = $this->stripe->customers->create(array_filter([
             'email' => $this->attribute($billable, 'email'),
             'name' => $this->attribute($billable, 'name'),
+            'preferred_locales' => $this->locales($billable),
             'metadata' => [
                 'billing_owner_type' => $billable->getMorphClass(),
                 'billing_owner_id' => is_scalar($key) ? (string) $key : '',
@@ -120,6 +123,22 @@ final readonly class StripeCustomerRegistry implements CustomerRegistry
 
         $billable->setAttribute($this->column(), null);
         $billable->save();
+    }
+
+    /**
+     * The languages Stripe writes to a new customer in: those the billable names for Cashier, otherwise the one it names
+     * through `HasLocalePreference`, otherwise the application's. A value without a language tag counts as not named.
+     *
+     * @return non-empty-list<string>|null
+     */
+    private function locales(Model $billable): ?array
+    {
+        $named = method_exists($billable, 'stripePreferredLocales') ? $billable->stripePreferredLocales() : null;
+        $preferred = $billable instanceof HasLocalePreference ? $billable->preferredLocale() : null;
+
+        return StripeCustomerLocales::of(is_array($named) ? $named : [])
+            ?? StripeCustomerLocales::of([$preferred])
+            ?? StripeCustomerLocales::of([Lang::getLocale()]);
     }
 
     private function column(): string

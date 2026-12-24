@@ -342,6 +342,8 @@ final readonly class BillingDataExport
         $axis = OwnerScopedTables::ownerAxis();
         $email = $owner->getAttribute('email');
         $address = is_string($email) ? mb_strtolower(trim($email)) : '';
+        // The account and the declaration can hold the two forms of one domain with an umlaut.
+        $addresses = $address === '' ? [] : AsciiAddress::spellings($address);
 
         $subscriptions = BillingConnection::connection()->table('billing_subscriptions')
             ->where($axis->typeColumn, $owner->getMorphClass())
@@ -352,9 +354,13 @@ final readonly class BillingDataExport
             ->whereNotIn('id', array_column($found, 'id'))
             ->where(fn (Builder $q): Builder => $q
                 ->whereIn('subscription_id', $subscriptions)
-                ->when($address !== '', fn (Builder $q): Builder => $q->orWhere(fn (Builder $q): Builder => $q
+                ->when($addresses !== [], fn (Builder $q): Builder => $q->orWhere(fn (Builder $q): Builder => $q
                     ->whereNull($axis->typeColumn)
-                    ->whereRaw('lower('.$addressColumn.') = ?', [$address]))))
+                    ->where(function (Builder $q) use ($addressColumn, $addresses): void {
+                        foreach ($addresses as $spelling) {
+                            $q->orWhereRaw('lower('.$addressColumn.') = ?', [$spelling]);
+                        }
+                    }))))
             ->orderBy('id')
             ->get()
             ->map(fn (object $row): array => (array) $row)

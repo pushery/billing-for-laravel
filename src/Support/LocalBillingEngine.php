@@ -1284,7 +1284,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             'charge' => $charge->id,
         ]);
 
-        Event::dispatch(new PaymentFailed((string) $subscription->owner_id, $amount, (string) $charge->id));
+        Event::dispatch(new PaymentFailed((string) $subscription->owner_id, $amount, (string) $charge->id, ownerType: $subscription->owner_type));
 
         $mandate = PaymentMandate::defaultFor($subscription->owner_type, $subscription->owner_id, $this->provider);
 
@@ -1367,6 +1367,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
                 $refund->paymentReference,
                 $paymentReference,
                 $chargebackReference,
+                $subscription->owner_type,
             ));
 
             Bus::dispatch($refund);
@@ -1495,7 +1496,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             return null;
         }
 
-        return new RefundSecondPayment($this->provider, $payment, $minor, $order->currency, $chargebackReference, (string) $subscription->owner_id);
+        return new RefundSecondPayment($this->provider, $payment, $minor, $order->currency, $chargebackReference, (string) $subscription->owner_id, $subscription->owner_type);
     }
 
     /**
@@ -2538,7 +2539,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             // is not.
             $this->invoices?->issue($order->fresh() ?? $order);
 
-            Event::dispatch(new PaymentSucceeded((string) $subscription->owner_id, $amount, $reference ?? (string) $order->id));
+            Event::dispatch(new PaymentSucceeded((string) $subscription->owner_id, $amount, $reference ?? (string) $order->id, $subscription->owner_type));
 
             if ($order->fallback_attempt === FallbackAttempt::Made) {
                 $this->reportTheFallback($subscription, $order, $amount);
@@ -2916,7 +2917,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             'reason' => $reason,
         ]);
 
-        Event::dispatch(new PaymentFailed((string) $subscription->owner_id, $amount, (string) $order->id));
+        Event::dispatch(new PaymentFailed((string) $subscription->owner_id, $amount, (string) $order->id, ownerType: $subscription->owner_type));
     }
 
     /**

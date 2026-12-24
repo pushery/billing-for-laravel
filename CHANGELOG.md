@@ -4,6 +4,25 @@ All notable changes to `pushery/billing-for-laravel` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.79.0] - 2026-12-24
+
+### ✨ Added
+
+- **An event of the package's own billing names the type of the customer's model beside its key.** Where the package bills the cycles itself, `customerReference` is the key of the billable model, and two billable models can hold the same key. `PaymentSucceeded`, `PaymentFailed`, `PeriodPaidTwice`, `SecondPaymentRefunded` and `SecondPaymentRefundFailed` have an `ownerType` now, the morph class of that model. It is null where a provider reported the event under its own customer id, and on an event or a refund an earlier release put on the queue. `Pushery\Billing\Contracts\NamesTheOwnerType` marks the events that have it.
+- **A customer the package creates at Stripe carries a language.** Stripe writes its mails to a customer, such as receipts, in the customer's language, and in the default one of the account where the customer has none. So the customers of a German shop could get them in English. A new customer carries what the model answers in Cashier's `stripePreferredLocales()`, otherwise the language it names through `HasLocalePreference`, otherwise the application's, each as the language tag Stripe takes, `de-AT` for `de_AT`. An account whose default language at Stripe is another one than the application's writes to a new customer in the application's from now on. `StripeAccountCustomers::create()` takes the language of a payment account's customer as `locale`. A customer that exists keeps what it has.
+
+### 🐛 Fixed
+
+- **A mail keeps a mail address in the letters of any script as it was typed.** Where the name or the contract of a cancellation or a withdrawal, or the reason of a cancellation, held an address such as `ada@exámple.com`, its dot became a look-alike character, and whoever copied it from the mail got an address that does not exist. The package breaks a web address in what somebody typed so that no mail program links it, and it took only an address in ASCII for a mail address.
+- **The cancellation button and the withdrawal function take an address with an umlaut in its domain.** Whoever entered `ada@bücher.example` was refused with `invalid_email` or `invalid_confirmation_email`, and nothing was stored. That depended on the browser: one sends the address the way it was typed, another sends the domain in ASCII, and only the ASCII form counted as valid. The declaration keeps the address as it came, the mails show it that way, and the confirmation goes to it. `billing.consumer_rights.declaration_review_address` takes such a domain as well; until now it counted as not set. An account and a declaration can hold the two forms of one address, so a data export finds the declaration under either, and an owner without a password confirms a change with either. An umlaut in front of the `@` is still refused.
+- **A payment and a customer at Mollie take an address with an umlaut in its domain.** Mollie refuses `ada@bücher.example` for a customer, a Klarna payment and a bank transfer, and each of them failed. The Mollie driver sends the domain in ASCII now, `ada@xn--bcher-kva.example`, in the billing address, in the shipping address and for the customer it creates. The owner's own record keeps the address as it is.
+
+### 🔒 Security
+
+- **A value somebody typed opens no web page from a mail, also where it holds an `@`.** The notifications set such a value as text, for example the name and the reason of a cancellation, and break a web address in it, so that no mail program links it, in the mail to the customer and in the one to the merchant. That holds now for an address with an `@` behind `www.`, `http:`, `https:` or `ftp:` as well, and for one with characters in it that a browser or a mail program leaves out, such as a soft hyphen or a blank.
+
+  **Upgrade:** nothing to do. The colon behind a typed `http`, `https` or `ftp` is a look-alike now as well, so a test that compares a line of these mails expects it where a value holds a web address.
+
 ## [0.78.0] - 2026-12-24
 
 ### ✨ Added
@@ -9031,7 +9050,8 @@ named — the range contained their changes without being exclusive to them, and
 - One subscription-state row per owner is enforced, and same-second out-of-order
   webhooks can no longer restore access to a canceled subscription.
 
-[Unreleased]: https://github.com/pushery/billing-for-laravel/compare/v0.78.0...HEAD
+[Unreleased]: https://github.com/pushery/billing-for-laravel/compare/v0.79.0...HEAD
+[0.79.0]: https://github.com/pushery/billing-for-laravel/compare/v0.78.0...v0.79.0
 [0.78.0]: https://github.com/pushery/billing-for-laravel/compare/v0.77.0...v0.78.0
 [0.77.0]: https://github.com/pushery/billing-for-laravel/compare/v0.76.0...v0.77.0
 [0.76.0]: https://github.com/pushery/billing-for-laravel/compare/v0.75.0...v0.76.0

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pushery\Billing\Events;
 
 use Pushery\Billing\Contracts\IdentifiesCustomer;
+use Pushery\Billing\Contracts\NamesTheOwnerType;
 use Pushery\Billing\ValueObjects\Money;
 
 /**
@@ -18,7 +19,7 @@ use Pushery\Billing\ValueObjects\Money;
  * After the last attempt it does not, and {@see SecondPaymentRefundFailed} follows with `refused` false, although this
  * refund stands. An exception a listener throws is reported.
  */
-final readonly class SecondPaymentRefunded implements BillingDomainEvent, IdentifiesCustomer
+final readonly class SecondPaymentRefunded implements BillingDomainEvent, IdentifiesCustomer, NamesTheOwnerType
 {
     public function __construct(
         /** The key of the billable model that paid twice, or empty for a refund an earlier release handed to the queue. */
@@ -31,5 +32,22 @@ final readonly class SecondPaymentRefunded implements BillingDomainEvent, Identi
         public string $refundReference,
         /** The chargeback the bank reversed. */
         public string $disputeReference,
+        /** The morph class of that model, or null for a refund an earlier release handed to the queue. */
+        public ?string $ownerType = null,
     ) {}
+
+    /**
+     * Restores an event a job queued before the owner's type was named, as one that names none.
+     *
+     * @param  array{customerReference: string, amount: Money, reference: string, refundReference: string, disputeReference: string, ownerType?: ?string}  $data
+     */
+    public function __unserialize(array $data): void
+    {
+        $this->customerReference = $data['customerReference'];
+        $this->amount = $data['amount'];
+        $this->reference = $data['reference'];
+        $this->refundReference = $data['refundReference'];
+        $this->disputeReference = $data['disputeReference'];
+        $this->ownerType = $data['ownerType'] ?? null;
+    }
 }
