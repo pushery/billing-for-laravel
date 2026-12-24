@@ -15,6 +15,7 @@ use Pushery\Billing\Enums\DeclarationStatus;
 use Pushery\Billing\Exceptions\DeclarationRefused;
 use Pushery\Billing\Models\WithdrawalDeclaration;
 use Pushery\Billing\Notifications\WithdrawalReceivedNotification;
+use Pushery\Billing\Support\AsciiAddress;
 use Pushery\Billing\Support\BillingEventLog;
 use Pushery\Billing\ValueObjects\ContractChoice;
 use Pushery\Billing\ValueObjects\DeclaredWithdrawal;
@@ -125,7 +126,7 @@ final readonly class WithdrawalFunction
             throw DeclarationRefused::noContract();
         }
 
-        if (filter_var(trim($declared->confirmationEmail), FILTER_VALIDATE_EMAIL) === false) {
+        if (! AsciiAddress::isValid(trim($declared->confirmationEmail))) {
             throw DeclarationRefused::invalidConfirmationEmail();
         }
     }

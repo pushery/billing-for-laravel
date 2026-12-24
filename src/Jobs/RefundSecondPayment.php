@@ -61,6 +61,8 @@ final class RefundSecondPayment implements ShouldBeEncrypted, ShouldQueueAfterCo
         public readonly string $chargebackReference,
         /** The key of the billable model that paid twice, or null on a job an earlier release put on the queue. */
         public readonly ?string $customerReference = null,
+        /** The morph class of that model, or null on a job an earlier release put on the queue. */
+        public readonly ?string $ownerType = null,
     ) {
         $config = Config::array('billing.webhooks', []);
 
@@ -104,6 +106,7 @@ final class RefundSecondPayment implements ShouldBeEncrypted, ShouldQueueAfterCo
             $this->chargebackReference,
             $refusal instanceof SecondPaymentRefundRefused,
             $refusal?->reason,
+            $this->ownerType ?? null,
         ));
     }
 
@@ -131,6 +134,7 @@ final class RefundSecondPayment implements ShouldBeEncrypted, ShouldQueueAfterCo
             $this->paymentReference,
             $refundReference,
             $this->chargebackReference,
+            $this->ownerType ?? null,
         ));
     }
 

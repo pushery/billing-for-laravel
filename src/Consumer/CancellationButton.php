@@ -19,6 +19,7 @@ use Pushery\Billing\Enums\DeclarationStatus;
 use Pushery\Billing\Exceptions\DeclarationRefused;
 use Pushery\Billing\Models\CancellationDeclaration;
 use Pushery\Billing\Notifications\CancellationReceivedNotification;
+use Pushery\Billing\Support\AsciiAddress;
 use Pushery\Billing\Support\BillingEventLog;
 use Pushery\Billing\ValueObjects\CancellationSettlement;
 use Pushery\Billing\ValueObjects\ContractChoice;
@@ -149,11 +150,11 @@ final readonly class CancellationButton
             throw DeclarationRefused::noContract();
         }
 
-        if (filter_var(trim($declared->email), FILTER_VALIDATE_EMAIL) === false) {
+        if (! AsciiAddress::isValid(trim($declared->email))) {
             throw DeclarationRefused::invalidEmail();
         }
 
-        if (filter_var(trim($declared->confirmationEmail), FILTER_VALIDATE_EMAIL) === false) {
+        if (! AsciiAddress::isValid(trim($declared->confirmationEmail))) {
             throw DeclarationRefused::invalidConfirmationEmail();
         }
 

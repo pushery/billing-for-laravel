@@ -10,6 +10,7 @@ use InvalidArgumentException;
 use Mollie\Api\Http\Data\Address;
 use Mollie\Api\Http\Data\DataCollection;
 use Mollie\Api\Http\Data\OrderLine;
+use Pushery\Billing\Support\AsciiAddress;
 use Pushery\Billing\ValueObjects\ChargeOptions;
 use Pushery\Billing\ValueObjects\Money;
 use Pushery\Billing\ValueObjects\PaymentAddress;
@@ -85,7 +86,11 @@ final class MollieChargeOptions
         ), $lines));
     }
 
-    /** An address in Mollie's shape, or null where the charge names none. */
+    /**
+     * An address in Mollie's shape, or null where the charge names none.
+     *
+     * The domain of the email address goes in ASCII, `xn--bcher-kva.de` for `bücher.de`, because Mollie refuses any other.
+     */
     public static function address(?PaymentAddress $address): ?Address
     {
         if (! $address instanceof PaymentAddress) {
@@ -100,7 +105,7 @@ final class MollieChargeOptions
             streetAndNumber: $address->streetAndNumber,
             streetAdditional: $address->streetAdditional,
             postalCode: $address->postalCode,
-            email: $address->email,
+            email: $address->email === null ? null : AsciiAddress::of($address->email),
             phone: $address->phone,
             city: $address->city,
             region: $address->region,
