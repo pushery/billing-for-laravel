@@ -51,9 +51,7 @@ final readonly class MollieCaptures
                 $idempotencyKey === null ? null : [ChargeOptions::RESERVED_METADATA_KEY => $idempotencyKey],
             ));
         } catch (RequestException $refusal) {
-            $status = $refusal->getStatusCode();
-
-            if ($status < 400 || $status >= 500 || in_array($status, [401, 403, 429], true)) {
+            if (! MollieValue::refuses($refusal)) {
                 throw $refusal;
             }
 
@@ -61,7 +59,7 @@ final readonly class MollieCaptures
                 successful: false,
                 reference: '',
                 amount: $amount,
-                failureCode: (string) $status,
+                failureCode: (string) $refusal->getStatusCode(),
                 failureMessage: MollieValue::detail($refusal),
             );
         } finally {
@@ -91,16 +89,14 @@ final readonly class MollieCaptures
         try {
             $this->clients->forAccount($account)->send(new ReleasePaymentAuthorizationRequest($paymentReference));
         } catch (RequestException $refusal) {
-            $status = $refusal->getStatusCode();
-
-            if ($status < 400 || $status >= 500 || in_array($status, [401, 403, 429], true)) {
+            if (! MollieValue::refuses($refusal)) {
                 throw $refusal;
             }
 
             return new PaymentCancellation(
                 $paymentReference,
                 canceled: false,
-                failureCode: (string) $status,
+                failureCode: (string) $refusal->getStatusCode(),
                 failureMessage: MollieValue::detail($refusal),
             );
         }

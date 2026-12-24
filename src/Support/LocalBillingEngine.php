@@ -1390,7 +1390,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         // payer, and the cycle stands paid by the payment the reversal gave back, where the invoice of the period is
         // charged again as for any reversed chargeback.
         if ($cycle->status === OrderStatus::Paid && $cycle->chargeback_reference !== null && $cycle->payment_reference !== $paymentReference) {
-            $refund = $this->refundOfTheSecondPayment($cycle, $amount, $chargebackReference);
+            $refund = $this->refundOfTheSecondPayment($subscription, $cycle, $amount, $chargebackReference);
 
             $this->returnTheCreditPaidTwice($subscription, $cycle, $amount, $refund);
 
@@ -1457,7 +1457,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             // Nothing is owed for it any more, and nothing collects a failed charge.
             $charge->update(['status' => OrderStatus::Failed, 'processed_at' => Carbon::now()]);
         } elseif ($charge->status === OrderStatus::Paid) {
-            $refund = $this->refundOfTheSecondPayment($charge, $amount, $chargebackReference);
+            $refund = $this->refundOfTheSecondPayment($subscription, $charge, $amount, $chargebackReference);
 
             if ($refund instanceof RefundSecondPayment) {
                 $charge->update(['status' => OrderStatus::Refunded]);
@@ -1476,7 +1476,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
     /**
      * The refund of the payment that paid a period a second time, up to the amount the reversal brought back.
      */
-    private function refundOfTheSecondPayment(Order $order, Money $amount, string $chargebackReference): ?RefundSecondPayment
+    private function refundOfTheSecondPayment(Subscription $subscription, Order $order, Money $amount, string $chargebackReference): ?RefundSecondPayment
     {
         if ($order->currency !== $amount->currency) {
             Log::warning('billing: a reversed chargeback left a period paid twice, and its second payment cannot be refunded', [
@@ -1495,7 +1495,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             return null;
         }
 
-        return new RefundSecondPayment($this->provider, $payment, $minor, $order->currency, $chargebackReference);
+        return new RefundSecondPayment($this->provider, $payment, $minor, $order->currency, $chargebackReference, (string) $subscription->owner_id);
     }
 
     /**

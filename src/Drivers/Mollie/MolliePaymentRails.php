@@ -366,11 +366,9 @@ final readonly class MolliePaymentRails implements CancelsPayments, CapturesPaym
             ));
         } catch (RequestException $refusal) {
             // Mollie refused this refund: more than is left to refund, a payment that cannot be refunded, an id it
-            // does not know. That is an answer, and it comes back as one with Mollie's own words. A refusal that
-            // says nothing about the refund (credentials, a rate limit, an outage) travels, so it is retried.
-            $status = $refusal->getStatusCode();
-
-            if ($status < 400 || $status >= 500 || in_array($status, [401, 403, 429], true)) {
+            // does not know. That is an answer, and it comes back as one with Mollie's own words. An error that leaves
+            // the refund open (credentials, a rate limit, an outage, a 409) travels, so it is tried again.
+            if (! MollieValue::refuses($refusal)) {
                 throw $refusal;
             }
 
@@ -378,7 +376,7 @@ final readonly class MolliePaymentRails implements CancelsPayments, CapturesPaym
                 successful: false,
                 reference: '',
                 amount: $amount,
-                failureCode: (string) $status,
+                failureCode: (string) $refusal->getStatusCode(),
                 failureMessage: MollieValue::detail($refusal),
             );
         }
@@ -417,16 +415,14 @@ final readonly class MolliePaymentRails implements CancelsPayments, CapturesPaym
         try {
             $payment = MollieValue::narrow($this->client->send(new CancelPaymentRequest($paymentReference)), Payment::class);
         } catch (RequestException $refusal) {
-            $status = $refusal->getStatusCode();
-
-            if ($status < 400 || $status >= 500 || in_array($status, [401, 403, 429], true)) {
+            if (! MollieValue::refuses($refusal)) {
                 throw $refusal;
             }
 
             return new PaymentCancellation(
                 paymentReference: $paymentReference,
                 canceled: false,
-                failureCode: (string) $status,
+                failureCode: (string) $refusal->getStatusCode(),
                 failureMessage: MollieValue::detail($refusal),
             );
         }
@@ -461,9 +457,7 @@ final readonly class MolliePaymentRails implements CancelsPayments, CapturesPaym
                 $this->traceOf($idempotencyKey),
             ));
         } catch (RequestException $refusal) {
-            $status = $refusal->getStatusCode();
-
-            if ($status < 400 || $status >= 500 || in_array($status, [401, 403, 429], true)) {
+            if (! MollieValue::refuses($refusal)) {
                 throw $refusal;
             }
 
@@ -471,7 +465,7 @@ final readonly class MolliePaymentRails implements CancelsPayments, CapturesPaym
                 successful: false,
                 reference: '',
                 amount: $amount,
-                failureCode: (string) $status,
+                failureCode: (string) $refusal->getStatusCode(),
                 failureMessage: MollieValue::detail($refusal),
             );
         }
@@ -501,16 +495,14 @@ final readonly class MolliePaymentRails implements CancelsPayments, CapturesPaym
         try {
             $this->client->send(new ReleasePaymentAuthorizationRequest($paymentReference));
         } catch (RequestException $refusal) {
-            $status = $refusal->getStatusCode();
-
-            if ($status < 400 || $status >= 500 || in_array($status, [401, 403, 429], true)) {
+            if (! MollieValue::refuses($refusal)) {
                 throw $refusal;
             }
 
             return new PaymentCancellation(
                 paymentReference: $paymentReference,
                 canceled: false,
-                failureCode: (string) $status,
+                failureCode: (string) $refusal->getStatusCode(),
                 failureMessage: MollieValue::detail($refusal),
             );
         }

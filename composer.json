@@ -70,7 +70,7 @@
         "illuminate/translation": "^13.0",
         "illuminate/validation": "^13.0",
         "illuminate/view": "^13.0",
-        "laravel/cashier": "^16.0",
+        "laravel/cashier": "^16.12",
         "nesbot/carbon": "^3.0",
         "psr/log": "^1.0 || ^2.0 || ^3.0",
         "stripe/stripe-php": "^17.4|^18.0|^19.0|^20.0|^21.0",
@@ -100,7 +100,7 @@
         "pestphp/pest-plugin-type-coverage": "^5.1.2",
         "phpstan/phpstan": "2.3.7",
         "phpstan/phpstan-deprecation-rules": "^2.0.5",
-        "pushery/sqlens-for-laravel": "^0.41.2",
+        "pushery/sqlens-for-laravel": "^0.42.0",
         "pushery/wirekit": "^2.75.1",
         "rector/rector": "2.9.2",
         "setasign/fpdf": "^1.8.2",
@@ -137,15 +137,6 @@
                     "laravel/ai": "The Laravel AI stack is followed release by release.",
                     "laravel/boost": "The Laravel AI stack is followed release by release.",
                     "laravel/roster": "laravel/boost requires releases of it that are younger than the cooldown.",
-                    "symfony/error-handler": "The security advisories of 2026-12-16 cover every release before the fixes that appeared that day, which stay inside the cooldown until 2026-12-23.",
-                    "symfony/http-foundation": "The security advisories of 2026-12-16 cover every release before the fixes that appeared that day, which stay inside the cooldown until 2026-12-23.",
-                    "symfony/http-kernel": "The security advisories of 2026-12-16 cover every release before the fixes that appeared that day, which stay inside the cooldown until 2026-12-23.",
-                    "symfony/mailer": "The security advisories of 2026-12-16 cover every release before the fixes that appeared that day, which stay inside the cooldown until 2026-12-23.",
-                    "symfony/mime": "The security advisories of 2026-12-16 cover every release before the fixes that appeared that day, which stay inside the cooldown until 2026-12-23.",
-                    "symfony/routing": "The security advisories of 2026-12-16 cover every release before the fixes that appeared that day, which stay inside the cooldown until 2026-12-23.",
-                    "symfony/validator": "The security advisories of 2026-12-16 cover every release before the fixes that appeared that day, which stay inside the cooldown until 2026-12-23.",
-                    "guzzlehttp/guzzle": "The security advisory of 2026-12-17 covers every release before the fixes that appeared that day, which stay inside the cooldown until 2026-12-24.",
-                    "guzzlehttp/psr7": "guzzlehttp/guzzle 7.19.1 and 8.8.1 require releases of it that are younger than the cooldown.",
                     "league/commonmark": "The security advisory of 2026-12-22 covers every release before the fix that appeared that day, which stays inside the cooldown until 2026-12-29."
                 }
             }
