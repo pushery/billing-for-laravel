@@ -88,6 +88,21 @@ final readonly class MollieValue
     }
 
     /**
+     * Whether Mollie refused what it was asked for, rather than saying nothing about it.
+     *
+     * An outage, a rejected credential and a rate limit say nothing about it. A 409 leaves it open as well. Mollie
+     * gives it while the first request under an idempotency key is still running, and that one can go through. It also
+     * gives it for a refund identical to one asked for a moment before, and makes no second one then. Mollie documents
+     * the words beside the second alone, so the package takes neither for a refusal.
+     */
+    public static function refuses(RequestException $error): bool
+    {
+        $status = $error->getStatusCode();
+
+        return $status >= 400 && $status < 500 && ! in_array($status, [401, 403, 409, 429], true);
+    }
+
+    /**
      * A moment Mollie sent, in UTC, or null where it sent none or one that does not parse.
      *
      * Mollie writes a moment as ISO 8601 with an offset. Version 4 types such a field as a string, version 3

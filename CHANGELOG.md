@@ -4,6 +4,32 @@ All notable changes to `pushery/billing-for-laravel` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.78.0] - 2026-12-24
+
+### ✨ Added
+
+- **What became of the refund of a second payment is announced.** Where the bank reverses a chargeback after the dunning collected the period again, the package refunds the second payment from a queued job. `PeriodPaidTwice` is raised before that job runs, and nothing said how it ended. `SecondPaymentRefunded` follows now once the provider accepts the refund. It carries the provider's reference and the chargeback, so an application can tell which chargeback a later `RefundFailed` belongs to. `SecondPaymentRefundFailed` follows where the queue gives up on the refund. Its `refused` says whether the provider refused it or whether the last try left that open, because such a refund can stand at the provider all the same. A refused attempt throws `SecondPaymentRefundRefused`, a `RuntimeException` as before, whose `reason` carries what the provider said.
+
+### 🐛 Fixed
+
+- **The refund of a second payment is made once, however late a try of it comes.** The queued job asks for it under a key that Mollie remembers for an hour and Stripe for a day. When the answer to one try was lost and the next came later than that, after a queue stood still or with `queue:retry`, the provider made a partial refund a second time, and refused a full one because nothing was left. Each try reads the refunds of the payment first now and finds the one already made. An access token for Mollie needs the `refunds.read` permission for that.
+
+- **A `409` from Mollie or Stripe is no refusal.** Both answer so while the first request under an idempotency key is still running, also where an SDK repeats a request by itself after a timeout. A refund at Mollie, and a capture and a release at either, came back as refused then, although the first request could go through. The error is thrown now, as a rate limit is. Mollie also answers a refund so where an identical one was asked for a moment before, and makes no second refund then. That error is thrown as well, and its message carries Mollie's words.
+
+  **Upgrade:** code that looks for `409`, or for Stripe's `idempotency_key_in_use`, in the `failureCode` of a `RefundResult`, a `CaptureResult` or a `PaymentCancellation` catches the provider's exception instead. The guide on payment accounts says what to look at before another try.
+
+### 🔒 Security
+
+- **The package requires `laravel/cashier` from 16.12 on.** Cashier's own payment page needs no sign-in, and this package leaves it registered outside the payments mode. Cashier 16.11 and 16.12 each closed a vulnerability in that page, and the package no longer installs beside an earlier release. An application that runs Cashier 16.12 notices nothing.
+
+  **Upgrade:** Composer keeps an older Cashier that the lock file names, and refuses this release beside it. `composer require pushery/billing-for-laravel -W` updates both.
+
+### 📚 Documentation
+
+- **A heading of the upgrade guide that comes back names its version.** Seventeen sections were called "Run the migrations", and the documentation site numbers such headings from the top of the page. With each release that added one, a link to a section led to the steps of another version. The sections are called "Run the migrations for 0.75" and so on now, so a kept link goes to the top of the page once and stays right after that.
+
+- **The command reference explains the on-demand commands in tables.** They stood as comments in one code block, in lines of up to 654 characters that did not wrap. The page groups them by what they are for now, and each row names the options of its command.
+
 ## [0.77.0] - 2026-12-22
 
 ### ✨ Added
@@ -9005,7 +9031,8 @@ named — the range contained their changes without being exclusive to them, and
 - One subscription-state row per owner is enforced, and same-second out-of-order
   webhooks can no longer restore access to a canceled subscription.
 
-[Unreleased]: https://github.com/pushery/billing-for-laravel/compare/v0.77.0...HEAD
+[Unreleased]: https://github.com/pushery/billing-for-laravel/compare/v0.78.0...HEAD
+[0.78.0]: https://github.com/pushery/billing-for-laravel/compare/v0.77.0...v0.78.0
 [0.77.0]: https://github.com/pushery/billing-for-laravel/compare/v0.76.0...v0.77.0
 [0.76.0]: https://github.com/pushery/billing-for-laravel/compare/v0.75.0...v0.76.0
 [0.75.0]: https://github.com/pushery/billing-for-laravel/compare/v0.74.0...v0.75.0

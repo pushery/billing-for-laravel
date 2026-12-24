@@ -689,12 +689,15 @@ final readonly class StripePaymentRails implements CancelsPayments, CapturesPaym
         }
     }
 
-    /** Whether Stripe refused the request for this payment, rather than failing to answer or refusing the account. */
+    /**
+     * Whether Stripe refused the request for this payment, rather than failing to answer or refusing the account. A 409
+     * is no refusal: Stripe gives it while another request, one under the same key for instance, is still running.
+     */
     private function refusesThePayment(ApiErrorException $error): bool
     {
         $status = $error->getHttpStatus();
 
-        return is_int($status) && $status >= 400 && $status < 500 && ! in_array($status, [401, 403, 429], true);
+        return is_int($status) && $status >= 400 && $status < 500 && ! in_array($status, [401, 403, 409, 429], true);
     }
 
     /** Stripe's code for a refusal, or its HTTP status where it names none. */
