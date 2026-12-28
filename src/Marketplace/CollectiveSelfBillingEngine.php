@@ -20,6 +20,8 @@ use Pushery\Billing\Exceptions\SettlementTransactionOutsidePeriod;
 use Pushery\Billing\Invoicing\Party;
 use Pushery\Billing\Models\InvoiceRecord;
 use Pushery\Billing\Models\MerchantCharge;
+use Pushery\Billing\Support\DocumentLineTexts;
+use Pushery\Billing\Support\LineDescriptions;
 use Pushery\Billing\ValueObjects\InboundTaxTreatment;
 use Pushery\Billing\ValueObjects\SettlementTransaction;
 use Pushery\Billing\ValueObjects\SupplyTaxCharacteristics;
@@ -77,6 +79,7 @@ final readonly class CollectiveSelfBillingEngine
         $reverseCharge = null;
         $exemptionReason = null;
         $currency = null;
+        $locale = LineDescriptions::languageFor($creator);
 
         foreach ($transactions as $transaction) {
             // Which period this transaction counts in, asked before it is priced.
@@ -158,7 +161,7 @@ final readonly class CollectiveSelfBillingEngine
             $characteristics = $transaction->characteristics ?? SupplyTaxCharacteristics::unknown();
 
             $lines[] = [
-                'description' => $transaction->description ?? 'Platform settlement',
+                'description' => $transaction->description ?? DocumentLineTexts::forSettlement($locale),
                 'quantity' => 1,
                 'unit' => 'C62',
                 'unit_price_minor' => $lineNet->minorUnits,
@@ -271,6 +274,8 @@ final readonly class CollectiveSelfBillingEngine
             'currency' => $currency,
             'status' => InvoiceStatus::Open,
             'issued_at' => $ultimo,
+            // The language of the lines below that the package words, stated so that they cannot differ.
+            'locale' => $locale,
             'subtotal_minor' => $subtotalMinor,
             'tax_minor' => $taxMinor,
             'total_minor' => $totalMinor,

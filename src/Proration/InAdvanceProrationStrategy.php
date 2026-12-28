@@ -11,6 +11,7 @@ use Pushery\Billing\Contracts\ProrationStrategy;
 use Pushery\Billing\Enums\AuditSource;
 use Pushery\Billing\Models\Subscription;
 use Pushery\Billing\Support\BillingEventLog;
+use Pushery\Billing\Support\LineDescriptions;
 use Pushery\Billing\Support\PeriodPlan;
 use Pushery\Billing\ValueObjects\Money;
 use Pushery\Billing\ValueObjects\Plan;
@@ -33,6 +34,11 @@ final readonly class InAdvanceProrationStrategy implements ProrationStrategy
         private RestOfPeriod $rest,
         private PlanCatalog $plans,
         private BillingEventLog $log,
+        /**
+         * Names the charge after the new tier, in the language of its document. Optional, so a driver that builds this
+         * without it keeps the English text with the key.
+         */
+        private ?LineDescriptions $descriptions = null,
     ) {}
 
     /**
@@ -72,7 +78,10 @@ final readonly class InAdvanceProrationStrategy implements ProrationStrategy
             return;
         }
 
-        $this->rest->square($billable, $subscription, $difference, "{$newPlan->key} for the rest of the period", $now);
+        $text = $this->descriptions?->forTierChange($newPlan->key, LineDescriptions::languageFor($billable))
+            ?? "{$newPlan->key} for the rest of the period";
+
+        $this->rest->square($billable, $subscription, $difference, $text, $now, $newPlan->key);
 
         // The order or the credit says what moved, never why. Without this, support looking at a charge in the
         // middle of a period has no way to tell it was a change of tier.

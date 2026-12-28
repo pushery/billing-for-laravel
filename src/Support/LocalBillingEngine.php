@@ -216,6 +216,11 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
          * for the same reason as everything above; null prices such a discount as though the cycle carried no tax.
          */
         private ?OrderTaxBasis $taxBasis = null,
+        /**
+         * Names every line the engine writes itself after the catalog, in the language of its document. Optional for
+         * the same reason as everything above; null writes the keys and the English texts.
+         */
+        private ?LineDescriptions $descriptions = null,
     ) {}
 
     public function tick(?DateTimeInterface $now = null): void
@@ -504,9 +509,9 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      * Whether a cycle that is due may be charged now, as far as the notice of a direct debit decides it.
      *
      * True where nothing is drawn by direct debit. Otherwise the debit has to be named by a notice whose day has come:
-     * the newest notice of the subscription's cycles, or, for the retry of a cycle the bank returned, a notice for
-     * that order. Without one the debit is announced now. A debit that has to wait moves the subscription's next run to
-     * the day its notice allows, and nothing is claimed in between.
+     * the newest notice of the subscription's cycles, or, for the retry of a cycle the bank returned, an unused notice
+     * for that order, so each retry is announced on its own. Without one the debit is announced now. A debit that has
+     * to wait moves the subscription's next run to the day its notice allows, and nothing is claimed in between.
      */
     private function directDebitAnnounced(Subscription $subscription, Money $total, Carbon $moment): bool
     {
@@ -587,8 +592,9 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
     /**
      * Whether a charge of its own may be drawn now, as far as the notice of a direct debit decides it.
      *
-     * True where nothing is drawn by direct debit. Otherwise the charge is announced the first time it would be drawn
-     * and stays open until the day its notice allows, when the run collects it ({@see self::collectAnnouncedCharges()}).
+     * True where nothing is drawn by direct debit. Otherwise a charge that no unused notice names is announced and stays
+     * open until the day that notice allows, when the run collects it ({@see self::collectAnnouncedCharges()}). A
+     * notice covers one debit, so a charge whose debit the bank returned is announced again before it is drawn.
      */
     private function chargeAnnounced(Order $charge, PaymentMandate $mandate): bool
     {
@@ -600,6 +606,12 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         $notice = $this->notices->forCharge($mandate, $charge);
 
         if (! $notice instanceof DirectDebitNotice || ! $this->notices->names($notice, $charge->total())) {
+            // Another run may have claimed the charge since this one listed it, which used its notice up. Announcing
+            // then would tell the payer of a debit that is already on its way, and leave a notice for a further one.
+            if ($charge->refresh()->status !== OrderStatus::Open) {
+                return false;
+            }
+
             $notice = $this->notices->announce(
                 $this->rails,
                 $mandate,
@@ -619,8 +631,8 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      * Collect the open charges of their own whose notice allows them today: the rest of a period, a late fee, a charge
      * on the mandate, or a retry that waited for the day it was announced for.
      *
-     * Only a charge that was announced is collected here. A late fee nobody tried to draw yet keeps waiting for the
-     * owner's next paid cycle, as it always has.
+     * Only a charge whose notice is unused is collected here. A late fee nobody tried to draw yet keeps waiting for the
+     * owner's next paid cycle, as it always has, and so does a charge whose debit the bank returned.
      */
     private function collectAnnouncedCharges(Carbon $moment): void
     {
@@ -631,6 +643,8 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         $announced = DirectDebitNotice::model()::query()
             ->where('provider', $this->provider)
             ->whereNotNull('order_id')
+            // A used notice announces nothing more, whatever became of the debit it was used for.
+            ->whereNull('drawn_at')
             // Before the start of the next day rather than up to today: a date cast is written with its time, and SQLite
             // compares `2026-05-13 00:00:00` with `2026-05-13` as text, so the day the notice allows would not count.
             ->where('debit_on', '<', $moment->copy()->utc()->addDay()->toDateString())
@@ -914,6 +928,10 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             // was charged, whichever of them comes.
             $order->update(['fallback_attempt' => FallbackAttempt::Made]);
         }
+
+        // Used up before the call, as for a charge of its own: a notice that names this order announces one debit of it,
+        // so a further retry is announced again, whatever becomes of this one. A subscription's notices name no order.
+        $this->notices?->markDrawn($order);
 
         $result = $this->rails->offSessionCharge(
             $due,
@@ -1265,10 +1283,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
                 'reference' => $reference,
             ]);
 
-            $from = $order->period_start?->toDateString() ?? '?';
-            $to = $order->period_end?->toDateString() ?? '?';
-
-            $charge->items()->create(new OrderItemDraft("Payment taken back for the period from {$from} to {$to}", $amount->minorUnits, 1, $amount->currency, OrderItemType::Chargeback)->toAttributes());
+            $charge->items()->create(new OrderItemDraft($this->takenBackText($subscription, $order), $amount->minorUnits, 1, $amount->currency, OrderItemType::Chargeback)->toAttributes());
 
             $subscription->update([
                 'status' => SubscriptionState::PastDue->value,
@@ -1331,9 +1346,15 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         $subscription = Subscription::model()::query()->find($cycle->subscription_id);
 
         if (! $subscription instanceof Subscription) {
-            // Nobody was dunned, and the order says again what happened to its money.
-            if ($cycle->status === OrderStatus::Failed && $cycle->payment_reference === $paymentReference) {
-                $cycle->update(['status' => OrderStatus::Paid, 'processed_at' => Carbon::now()]);
+            // Nobody is left to dun, and the order says again what happened to its money. A retry before the
+            // subscription went may have left the order with another reference or with none.
+            if ($cycle->status === OrderStatus::Failed) {
+                $cycle->update([
+                    'status' => OrderStatus::Paid,
+                    'payment_reference' => $paymentReference,
+                    'processed_at' => Carbon::now(),
+                    'chargeback_reference' => null,
+                ]);
             }
 
             return true;
@@ -1606,9 +1627,12 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      * and a sweep that acted anyway would be contradicting a shipped diagnostic.
      *
      * So the decision is an operator's, made after looking at the provider, and this method is what carries
-     * it out. What it does not do is charge: it puts the cycle back in the state an ordinary refusal leaves
-     * it in, and the next tick reopens, reprices and collects it — through the same order, so the
-     * idempotency key is the one the abandoned attempt used.
+     * it out. What it does not do is charge: it puts the order back in the state an ordinary refusal leaves
+     * it in. For a cycle, the next tick reopens, reprices and collects it — through the same order, so the
+     * idempotency key is the one the abandoned attempt used. A direct debit is announced first and drawn on
+     * the day its notice allows. A charge of its own, such as a late fee or a charge on the mandate, is open
+     * again. A run draws it on the day an unused notice of its debit allows, and otherwise it waits for the
+     * owner's next paid cycle.
      *
      * No `PaymentFailed` is dispatched, and that is not an omission. Nothing failed on the customer's side;
      * telling them their payment was refused would be a false statement about their bank, and the dunning
@@ -1648,8 +1672,11 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             // change inside it, a chargeback collected again and a charge on the mandate: as a failed order nothing would
             // ever charge them.
             //
-            // An abandoned charge of the fallback is due again as the fallback, so the next tick charges the same mandate
-            // under the same key and a payment the dead attempt may have created collapses onto it.
+            // An abandoned charge of the fallback is due again as the fallback, so it is charged against the same
+            // mandate under the same key. A provider remembers a key only for a while (an hour at Mollie), and a claim
+            // is released only after six hours, so a payment the dead attempt may have created does not collapse onto
+            // this one: it is a second payment, which is why the operator checks the provider before releasing. A card
+            // is charged on the next tick, a direct debit is announced again first.
             $locked->update($locked->isLateFee() || $locked->isLateInterest() || $locked->isProration() || $locked->isChargeback() || $locked->isChargeOnTheMandate()
                 ? ['status' => OrderStatus::Open]
                 : [
@@ -1684,8 +1711,10 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      * A charge the provider refuses, or one with no usable mandate, does not undo the change: the order stays open and
      * is collected after the owner's next paid cycle, as a late fee is. A bank debit still to be confirmed is settled
      * or refused by the webhook, which sends a refused one back to open the same way.
+     *
+     * `$planKey` names the tier the charge is for, and is kept on its line as `metadata.plan_key`.
      */
-    public function chargeTheRestOfThePeriod(Subscription $subscription, Money $amount, string $description, CarbonInterface $from): void
+    public function chargeTheRestOfThePeriod(Subscription $subscription, Money $amount, string $description, CarbonInterface $from, ?string $planKey = null): void
     {
         $start = $subscription->current_period_start;
         $end = $subscription->current_period_end;
@@ -1697,7 +1726,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         // A second after the period began at the earliest: the period's own order holds its start on the claim key.
         $since = Carbon::instance($from)->max($start->copy()->addSecond());
 
-        $order = BillingConnection::connection()->transaction(function () use ($subscription, $amount, $description, $since, $end): Order {
+        $order = BillingConnection::connection()->transaction(function () use ($subscription, $amount, $description, $since, $end, $planKey): Order {
             $order = Order::model()::query()->create([
                 'owner_type' => $subscription->owner_type,
                 'owner_id' => $subscription->owner_id,
@@ -1710,7 +1739,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
                 'period_end' => $end,
             ]);
 
-            $order->items()->create(new OrderItemDraft($description, $amount->minorUnits, 1, $amount->currency, OrderItemType::Proration)->toAttributes());
+            $order->items()->create(new OrderItemDraft($description, $amount->minorUnits, 1, $amount->currency, OrderItemType::Proration, $planKey === null ? [] : ['plan_key' => $planKey])->toAttributes());
 
             return $order;
         });
@@ -1867,7 +1896,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         }
 
         if ($drafts === []) {
-            $drafts = [new OrderItemDraft($tierKey, $plan->minorUnits, $subscription->seat_quantity ?? 1, $plan->currency, OrderItemType::Subscription)];
+            $drafts = [$this->planDraft($moved, $plan->minorUnits, $subscription->seat_quantity ?? 1, $plan->currency)];
         }
 
         $drafts = $chain instanceof OrderItemPreprocessorChain ? $chain->handle($drafts, $moved) : $drafts;
@@ -2009,7 +2038,6 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      */
     private function planLine(Subscription $subscription, Money $plan): OrderItemDraft
     {
-        $description = $subscription->tier_key ?? 'subscription';
         $seats = $subscription->seat_quantity;
         $start = $subscription->current_period_start;
         $periodEnd = $subscription->current_period_end;
@@ -2018,20 +2046,20 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             $provided = $this->planForTheDaysProvided($subscription, $plan);
             $billed = max(0, $provided->minorUnits + $this->tierAdjustment($subscription));
 
-            return new OrderItemDraft($description, $billed, $seats ?? 1, $provided->currency, OrderItemType::Subscription);
+            return $this->planDraft($subscription, $billed, $seats ?? 1, $provided->currency);
         }
 
         $days = (int) round($start->diffInDays($periodEnd));
         $seatDays = $subscription->seatDaysUntil($subscription->endInsideItsPeriod() ?? $periodEnd);
 
         if ($days < 2) {
-            return new OrderItemDraft($description, $plan->minorUnits, $seats, $plan->currency, OrderItemType::Subscription);
+            return $this->planDraft($subscription, $plan->minorUnits, $seats, $plan->currency);
         }
 
         // One quantity for the whole period is a quantity. Seat-days that merely divide by the period are not:
         // two seats and then five can add up to four seats' worth, and no invoice should claim four seats.
         if ($subscription->seat_days_accrued === 0 && $seatDays === $seats * $days && $subscription->tier_adjustment_accrued === 0) {
-            return new OrderItemDraft($description, $plan->minorUnits, $seats, $plan->currency, OrderItemType::Subscription);
+            return $this->planDraft($subscription, $plan->minorUnits, $seats, $plan->currency);
         }
 
         // The earlier tiers' difference is added before the division, so the period is rounded once. allocate() gives
@@ -2039,7 +2067,52 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         $value = max(0, $plan->minorUnits * $seatDays + $subscription->tier_adjustment_accrued);
         [$billed] = Money::of($value, $plan->currency)->allocate(1, $days - 1);
 
-        return new OrderItemDraft("{$description} ({$seatDays} seat-days)", $billed->minorUnits, 1, $plan->currency, OrderItemType::Subscription);
+        return $this->planDraft($subscription, $billed->minorUnits, 1, $plan->currency, $seatDays);
+    }
+
+    /** A plan line for the tier of the subscription, which keeps the key of that tier beside its text. */
+    private function planDraft(Subscription $subscription, int $minorUnits, int $quantity, string $currency, ?int $seatDays = null): OrderItemDraft
+    {
+        $tier = $subscription->tier_key;
+
+        return new OrderItemDraft(
+            $this->planText($subscription, $seatDays),
+            $minorUnits,
+            $quantity,
+            $currency,
+            OrderItemType::Subscription,
+            $tier === null ? [] : ['plan_key' => $tier],
+        );
+    }
+
+    /** What a plan line says: the name of the tier, and the seat-days where no single seat count describes the period. */
+    private function planText(Subscription $subscription, ?int $seatDays): string
+    {
+        $tier = $subscription->tier_key;
+
+        if (! $this->descriptions instanceof LineDescriptions) {
+            $name = $tier ?? 'subscription';
+
+            return $seatDays === null ? $name : "{$name} ({$seatDays} seat-days)";
+        }
+
+        $locale = LineDescriptions::languageFor($this->ownerOf($subscription));
+        $name = $this->descriptions->forPlan($tier, $locale);
+
+        return $seatDays === null ? $name : $this->descriptions->forSeatDays($name, $seatDays, $locale);
+    }
+
+    /** What the charge for a payment taken back says, with the period the cycle paid where its order names one. */
+    private function takenBackText(Subscription $subscription, Order $cycle): string
+    {
+        if (! $this->descriptions instanceof LineDescriptions) {
+            $from = $cycle->period_start?->toDateString() ?? '?';
+            $to = $cycle->period_end?->toDateString() ?? '?';
+
+            return "Payment taken back for the period from {$from} to {$to}";
+        }
+
+        return $this->descriptions->forPaymentTakenBack($cycle->period_start, $cycle->period_end, LineDescriptions::languageFor($this->ownerOf($subscription)));
     }
 
     /**
@@ -2260,9 +2333,13 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
                 //
                 // The lines are replaced rather than added to: the previous attempt's items include any
                 // credit line it booked, and keeping them would describe a cycle nobody priced.
+                //
+                // The payment reference goes as well, because it belongs to the attempt that failed. A claim
+                // that kept it would never count as abandoned if this attempt dies before the provider answers.
                 $existing->update([
                     'status' => OrderStatus::Processing,
                     'processed_at' => null,
+                    'payment_reference' => null,
                     'total_minor' => $amount->minorUnits,
                     'currency' => $amount->currency,
                 ]);
@@ -2393,7 +2470,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             }
 
             $order->items()->create([
-                'description' => 'Credit applied',
+                'description' => $this->descriptions?->forCredit(LineDescriptions::languageFor($owner)) ?? 'Credit applied',
                 'unit_price_minor' => -$spend->minorUnits,
                 'quantity' => 1,
                 'total_minor' => -$spend->minorUnits,
@@ -2627,12 +2704,22 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             return null;
         }
 
-        $claimed = Order::model()::query()
-            ->whereKey($charge->getKey())
-            ->where('status', OrderStatus::Open)
-            ->update(['status' => OrderStatus::Processing]);
+        // The claim uses up the notice in the same transaction, so a claimed charge never leaves it behind for a second
+        // debit, also where the call below throws and nobody learns whether money moved.
+        $claimed = BillingConnection::connection()->transaction(function () use ($charge): bool {
+            $taken = Order::model()::query()
+                ->whereKey($charge->getKey())
+                ->where('status', OrderStatus::Open)
+                ->update(['status' => OrderStatus::Processing]) === 1;
 
-        if ($claimed !== 1) {
+            if ($taken) {
+                $this->notices?->markDrawn($charge);
+            }
+
+            return $taken;
+        });
+
+        if (! $claimed) {
             return null;
         }
 
@@ -2684,7 +2771,11 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             ?? $charge->items()->where('type', '!=', OrderItemType::Credit)->orderBy('id')->first();
         $description = $line instanceof OrderItem ? trim($line->description) : '';
 
-        return $description !== '' ? $description : 'Late fee';
+        if ($description !== '') {
+            return $description;
+        }
+
+        return $this->descriptions?->forLateFee('', LineDescriptions::languageFor($this->ownerFor($charge->owner_type, $charge->owner_id))) ?? 'Late fee';
     }
 
     /**
@@ -3022,20 +3113,28 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
     }
 
     /**
-     * The tier's human name, falling back until something is left that a person can read.
+     * The name of the plan as the line on the invoice states it, in the language of the owner.
      *
-     * Three rungs, and the last one is what keeps this total. `ChargeNarrative` refuses a blank service —
-     * deliberately, because a bare period in brackets reads as intentional — so a blank arriving here would
-     * throw inside the cycle path and fail a charge that has nothing else wrong with it. An empty `label`
-     * is not exotic: `label` is optional in the shipped config and an operator can set it to "".
+     * `ChargeNarrative` refuses a blank service, since a bare period in brackets reads as intentional, and a blank
+     * here would fail a charge that has nothing else wrong with it. So a tier that has no name at all is charged
+     * under the word for a subscription.
      *
-     * The tier key is the middle rung rather than a straight jump to the generic word: `pro` is a poorer
-     * name than `Acme Pro` and a much better one than `Subscription`, because it still tells the subscriber
-     * which of their plans this was and tells support which tier to open.
+     * An engine built without {@see LineDescriptions} takes the tier's configured label, its key where the label is
+     * blank (`label` is optional in the shipped config and an operator can set it to ""), and `Subscription` where
+     * both are. The key is a poorer name than a label and a much better one than the generic word, because it still
+     * tells the subscriber which of their plans this was and tells support which tier to open.
      */
     private function serviceName(Subscription $subscription): string
     {
         $tier = $subscription->tier_key;
+
+        if ($this->descriptions instanceof LineDescriptions) {
+            $locale = LineDescriptions::languageFor($this->ownerOf($subscription));
+            $name = $this->descriptions->forPlan($tier, $locale);
+
+            return trim($name) === '' ? $this->descriptions->forPlan(null, $locale) : $name;
+        }
+
         $label = $tier === null ? null : KeyedConfig::setting($this->config, 'billing.tiers', $tier, 'label');
 
         foreach ([$label, $tier] as $candidate) {

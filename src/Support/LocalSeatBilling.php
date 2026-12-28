@@ -42,6 +42,11 @@ final readonly class LocalSeatBilling implements SeatBilling
         private ?RestOfPeriod $rest = null,
         /** Prices the tier the seats are of, for the squaring above. Optional for the same reason. */
         private ?PlanCatalog $plans = null,
+        /**
+         * Names the charge for added seats after the tier, in the language of its document. Optional for the same
+         * reason; without it the charge states the key and an English text.
+         */
+        private ?LineDescriptions $descriptions = null,
     ) {}
 
     public function currentSeatQuantity(Model $owner): ?int
@@ -94,7 +99,10 @@ final readonly class LocalSeatBilling implements SeatBilling
         $difference = $this->rest->forSeatChange($subscription, $plan, $current, $quantity, $at);
 
         if ($difference instanceof Money && ! $difference->isZero()) {
-            $this->rest->square($owner, $subscription, $difference, "{$plan->key}: {$current} to {$quantity} seats for the rest of the period", $at);
+            $text = $this->descriptions?->forSeatChange($plan->key, $current, $quantity, LineDescriptions::languageFor($owner))
+                ?? "{$plan->key}: {$current} to {$quantity} seats for the rest of the period";
+
+            $this->rest->square($owner, $subscription, $difference, $text, $at, $plan->key);
         }
     }
 

@@ -43,12 +43,16 @@ use Pushery\Billing\Models\InvoiceRecord;
 final readonly class EnInvoiceTaxTreatment
 {
     /**
-     * @param  list<Line>  $lines  the document's lines, empty for a lineless invoice
+     * @param  list<Line>  $lines  the document's lines, never empty from this package's writers, which refuse a document
+     *                             without a line
      * @param  list<array{rate: ?float, taxable: int, tax: int}>  $bands  the per-rate breakdown BT-110 sums over; a band
      *                                                                    with no rate holds amounts collected on behalf of another party
      * @param  int  $net  the document net in minor units
      * @param  int  $tax  the document tax in minor units — always zero under a reverse charge
      * @param  ?string  $exemptionReason  BT-120, the reason text, or null where none is stated
+     * @param  bool  $outsideScope  whether the document as a whole is outside the scope of VAT, which admits no
+     *                              second category (BR-O-11): it then states no VAT identifier and no rate on a line,
+     *                              and its breakdown states no rate in CII and 0 in XRechnung
      */
     public function __construct(
         public InvoiceRecord $invoice,
@@ -59,9 +63,13 @@ final readonly class EnInvoiceTaxTreatment
         public bool $reverseCharge,
         public bool $exempt,
         public ?string $exemptionReason,
+        public bool $outsideScope = false,
     ) {}
 
-    /** Whether this document carries no lines, and its totals therefore come from the stored figures. */
+    /**
+     * Whether this document carries no lines. Both writers of this package refuse such a document with
+     * `EInvoiceWithoutTaxBasis`, so only a treatment somebody else built answers yes.
+     */
     public function isLineless(): bool
     {
         return $this->lines === [];

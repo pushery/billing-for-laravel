@@ -39,9 +39,11 @@ use Pushery\Billing\Tax\UnionMembership;
  * - **`O`** — a service placed outside the union is outside the scope of VAT, not taxed at zero. `Z` would
  *   say the tax reached the supply and the rate was nothing; `O` says it never reached it. It rests on
  *   BR-O-11: the category is **exclusive**, so an invoice carrying an O breakdown may carry no other, and
- *   the BR-O-* rules forbid it stating a tax amount or a rate at all. A taxed band on such a document is
+ *   the BR-O-* rules forbid it stating any tax, or a rate on a line. A taxed band on such a document is
  *   refused here rather than downgraded, because the business answer is two documents and a downgrade
  *   would file a supply frozen as outside the scope as though it had been taxed.
+ * - **`O` for a multi-purpose voucher** — its sale is no supply, and the tax is due when the voucher is redeemed. The
+ *   document that froze a voucher as what it sold, and no tax, says so.
  * - **`E` with `VATEX-EU-F`** — a margin-taxed resale is not `Z`, because it is neither zero-rated nor
  *   exempt: tax is due, contained in the margin, and the document may not state it. EN 16931 has a statement
  *   for exactly that, category `E` carrying the margin scheme's own exemption code. It is decided from the
@@ -73,6 +75,16 @@ final readonly class EnInvoiceTaxCategory
      */
     public static function forDocument(InvoiceRecord $invoice, ?float $rate): self
     {
+        // The sale of a multi-purpose voucher is outside the scope of VAT, not taxed at 0 %: it is no supply yet. `O`
+        // is exclusive, so a rate on one of its lines contradicts it, as on a late fee.
+        if (self::isMultiPurposeVoucherSale($invoice)) {
+            if ($rate !== null && $rate > 0) {
+                throw ContradictoryExemption::taxedPaymentOutsideTheScope($rate);
+            }
+
+            return new self('O', null, 'Multi-purpose voucher, taxed when it is redeemed');
+        }
+
         return self::for(
             $invoice->tax_exemption_reason ?? ((bool) $invoice->reverse_charge ? TaxExemptionReason::ReverseCharge : null),
             $invoice->tax_archetype,
@@ -81,6 +93,15 @@ final readonly class EnInvoiceTaxCategory
             $invoice->destination_country,
             $invoice->taxation_basis,
         );
+    }
+
+    /**
+     * Whether the document sold a multi-purpose voucher: it froze a voucher as what it sold, and no tax, because none is
+     * due until the voucher is redeemed (Article 30b(2) of the VAT Directive).
+     */
+    public static function isMultiPurposeVoucherSale(InvoiceRecord $invoice): bool
+    {
+        return $invoice->tax_archetype === TaxArchetype::Voucher && $invoice->tax_minor === null;
     }
 
     /**
@@ -172,7 +193,7 @@ final readonly class EnInvoiceTaxCategory
         // recoverable from the document later.
         if ($exemption === TaxExemptionReason::SuppliedOutsideTheUnion) {
             // BR-O-11 makes `O` EXCLUSIVE: an invoice carrying an O breakdown may carry no other category,
-            // and the BR-O-* rules forbid it stating a tax amount or a rate at all. A taxed band on such a
+            // and the BR-O-* rules forbid it stating any tax, or a rate on a line. A taxed band on such a
             // document is therefore not a category question but a document that cannot exist — and emitting
             // it would produce something a conformant validator rejects outright, which is worse than an
             // imprecise category because it cannot be filed at all.
@@ -262,5 +283,15 @@ final readonly class EnInvoiceTaxCategory
     public function needsReason(): bool
     {
         return $this->reason !== '';
+    }
+
+    /**
+     * Whether the supply lies outside the scope of VAT (`O`). Such a document states no VAT identifier of the seller or
+     * the buyer (BR-O-02) and no rate on a line (BR-O-05). Its breakdown states none in CII, which EN 16931 allows
+     * (BR-48), and 0 in XRechnung, which asks every breakdown for one (BR-DE-14).
+     */
+    public function isOutsideScope(): bool
+    {
+        return $this->code === 'O';
     }
 }

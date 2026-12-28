@@ -169,6 +169,9 @@ final readonly class InPersonReceiptIssuer
                 'status' => $receipt->status,
                 'receipt_tier' => FanReceiptTier::FullInvoice,
                 'reissue_of_invoice_id' => $receipt->id,
+                // The sale was made by the receipt's seller, however the company reads today. A receipt that names
+                // none leaves the full invoice to freeze today's, as every new document does.
+                'seller' => $receipt->seller,
                 'buyer' => $buyer,
                 'lines' => $receipt->lines,
             ]);

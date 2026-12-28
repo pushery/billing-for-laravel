@@ -70,7 +70,7 @@ final readonly class ZugferdCiiInvoice implements EInvoice
         $treatment = $this->taxTreatmentFor($invoice);
 
         $root->appendChild($this->documentContext($doc));
-        $root->appendChild($this->document($doc, $reference, $this->typeCode($invoice), $invoice->issued_at ?? Carbon::now(), $this->selfBillingNote($invoice)));
+        $root->appendChild($this->document($doc, $reference, $this->typeCode($invoice), $invoice->issued_at ?? Carbon::now(), $this->documentNote($invoice)));
 
         $transaction = $doc->createElement('rsm:SupplyChainTradeTransaction');
 
@@ -78,7 +78,7 @@ final readonly class ZugferdCiiInvoice implements EInvoice
             $transaction->appendChild($this->line($doc, $index + 1, $line, $currency, $treatment));
         }
 
-        $transaction->appendChild($this->headerAgreement($doc, $invoice, $reference));
+        $transaction->appendChild($this->headerAgreement($doc, $invoice, $reference, $treatment));
         $transaction->appendChild($this->headerDelivery($doc, $invoice));
         $transaction->appendChild($this->headerSettlement($doc, $currency, $treatment));
 
@@ -129,8 +129,8 @@ final readonly class ZugferdCiiInvoice implements EInvoice
 
         // BT-22: a self-billed document has to say it is one. Without the statement it reads as an ordinary
         // invoice issued by the wrong party, and the recipient cannot tell it was written under an
-        // arrangement they agreed to. CII puts the note after the issue date; it is absent on everything
-        // else, which is what keeps every other document byte-identical.
+        // arrangement they agreed to. The application's note on a document stands in the same element. CII puts
+        // the note after the issue date, and a document with neither has none.
         if ($note !== null) {
             $included = $doc->createElement('ram:IncludedNote');
             $this->el($doc, $included, 'ram:Content', $note);
@@ -153,14 +153,16 @@ final readonly class ZugferdCiiInvoice implements EInvoice
         $this->el($doc, $product, 'ram:Name', $line->description);
         $item->appendChild($product);
 
+        ['quantity' => $billed, 'price' => $unitPrice] = $this->quantityAndPrice($line, $currency);
+
         $agreement = $doc->createElement('ram:SpecifiedLineTradeAgreement');
         $price = $doc->createElement('ram:NetPriceProductTradePrice');
-        $this->amount($doc, $price, 'ram:ChargeAmount', $line->unitPriceMinor, $currency);
+        $this->el($doc, $price, 'ram:ChargeAmount', $unitPrice);
         $agreement->appendChild($price);
         $item->appendChild($agreement);
 
         $delivery = $doc->createElement('ram:SpecifiedLineTradeDelivery');
-        $quantity = $this->el($doc, $delivery, 'ram:BilledQuantity', $line->quantity);
+        $quantity = $this->el($doc, $delivery, 'ram:BilledQuantity', $billed);
         $quantity->setAttribute('unitCode', $line->unit);
         $item->appendChild($delivery);
 
@@ -199,33 +201,58 @@ final readonly class ZugferdCiiInvoice implements EInvoice
         $parent->appendChild($node);
     }
 
-    /** The line-level VAT category (BT-151/152): code + rate only; the exemption reason lives on the header band. */
+    /**
+     * The line-level VAT category (BT-151/152): code + rate only; the exemption reason lives on the header band. A line
+     * outside the scope of VAT states no rate (BR-O-05).
+     */
     private function lineTax(DOMDocument $doc, ?float $rate, EnInvoiceTaxTreatment $treatment): DOMElement
     {
         $tax = $doc->createElement('ram:ApplicableTradeTax');
+        $category = EnInvoiceTaxCategory::forDocument($treatment->invoice, $rate);
         $this->el($doc, $tax, 'ram:TypeCode', 'VAT');
-        $this->el($doc, $tax, 'ram:CategoryCode', EnInvoiceTaxCategory::forDocument($treatment->invoice, $rate)->code);
-        $this->el($doc, $tax, 'ram:RateApplicablePercent', $this->rate($treatment->reverseCharge || $treatment->exempt || $rate === null ? 0.0 : $rate));
+        $this->el($doc, $tax, 'ram:CategoryCode', $category->code);
+
+        if (! $category->isOutsideScope()) {
+            $this->el($doc, $tax, 'ram:RateApplicablePercent', $this->rate($treatment->reverseCharge || $treatment->exempt || $rate === null ? 0.0 : $rate));
+        }
 
         return $tax;
     }
 
-    private function headerAgreement(DOMDocument $doc, InvoiceRecord $invoice, string $reference): DOMElement
+    private function headerAgreement(DOMDocument $doc, InvoiceRecord $invoice, string $reference, EnInvoiceTaxTreatment $treatment): DOMElement
     {
         $agreement = $doc->createElement('ram:ApplicableHeaderTradeAgreement');
         // BT-10 buyer reference: the Leitweg-ID for B2G, the invoice reference for B2B.
         $this->el($doc, $agreement, 'ram:BuyerReference', $this->buyerReference($invoice) ?? $reference);
-        $agreement->appendChild($this->party($doc, 'ram:SellerTradeParty', $this->seller($invoice)));
-        $agreement->appendChild($this->party($doc, 'ram:BuyerTradeParty', $this->buyer($invoice)));
+        $seller = $this->seller($invoice);
+        $agreement->appendChild($this->party($doc, 'ram:SellerTradeParty', $seller, $treatment->outsideScope, $seller->taxNumber));
+        $agreement->appendChild($this->party($doc, 'ram:BuyerTradeParty', $this->buyer($invoice), $treatment->outsideScope));
 
         return $agreement;
     }
 
-    /** A seller/buyer trade party (BG-4/BG-7): name, postal address, electronic address (BT-34/49), VAT id (BT-31/48). */
-    private function party(DOMDocument $doc, string $wrapper, Party $party): DOMElement
+    /**
+     * A seller/buyer trade party (BG-4/BG-7): identifier (BT-29/46), name, registration number (BT-30/47), postal
+     * address, electronic address (BT-34/49), VAT id (BT-31/48), tax number (BT-32). A document outside the scope of VAT
+     * states no VAT id of either party (BR-O-02); an electronic address derived from one stays, and so does the tax number.
+     *
+     * @param  ?string  $taxNumber  the tax number to state, which only the seller has
+     */
+    private function party(DOMDocument $doc, string $wrapper, Party $party, bool $outsideScope, ?string $taxNumber = null): DOMElement
     {
         $node = $doc->createElement($wrapper);
+
+        if ($party->identifier !== null) {
+            $this->el($doc, $node, 'ram:ID', $party->identifier);
+        }
+
         $this->el($doc, $node, 'ram:Name', $party->name);
+
+        if ($party->registrationNumber !== null) {
+            $organization = $doc->createElement('ram:SpecifiedLegalOrganization');
+            $this->el($doc, $organization, 'ram:ID', $party->registrationNumber);
+            $node->appendChild($organization);
+        }
 
         $address = $doc->createElement('ram:PostalTradeAddress');
         $this->el($doc, $address, 'ram:PostcodeCode', $party->postcode);
@@ -241,14 +268,24 @@ final readonly class ZugferdCiiInvoice implements EInvoice
             $node->appendChild($communication);
         }
 
-        if ($party->vatId !== null) {
-            $registration = $doc->createElement('ram:SpecifiedTaxRegistration');
-            $id = $this->el($doc, $registration, 'ram:ID', $party->vatId);
-            $id->setAttribute('schemeID', 'VA');
-            $node->appendChild($registration);
+        if ($party->vatId !== null && ! $outsideScope) {
+            $node->appendChild($this->taxRegistration($doc, $party->vatId, 'VA'));
+        }
+
+        if ($taxNumber !== null) {
+            $node->appendChild($this->taxRegistration($doc, $taxNumber, 'FC'));
         }
 
         return $node;
+    }
+
+    /** One number a party is registered for tax with: its VAT identifier (`VA`) or its tax number (`FC`). */
+    private function taxRegistration(DOMDocument $doc, string $number, string $schemeId): DOMElement
+    {
+        $registration = $doc->createElement('ram:SpecifiedTaxRegistration');
+        $this->el($doc, $registration, 'ram:ID', $number)->setAttribute('schemeID', $schemeId);
+
+        return $registration;
     }
 
     /**
@@ -366,7 +403,10 @@ final readonly class ZugferdCiiInvoice implements EInvoice
             $this->el($doc, $tax, 'ram:ExemptionReasonCode', $category->vatexCode);
         }
 
-        $this->el($doc, $tax, 'ram:RateApplicablePercent', $this->rate($zeroRated ? 0.0 : (float) $band['rate']));
+        // Only a supply outside the scope of VAT has no rate to state (BR-48).
+        if (! $category->isOutsideScope()) {
+            $this->el($doc, $tax, 'ram:RateApplicablePercent', $this->rate($zeroRated ? 0.0 : (float) $band['rate']));
+        }
 
         return $tax;
     }

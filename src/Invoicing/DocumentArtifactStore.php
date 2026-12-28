@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pushery\Billing\Invoicing;
 
 use Carbon\CarbonInterface;
+use Pushery\Billing\Exceptions\EInvoiceWithoutTaxBasis;
 use Pushery\Billing\Models\DocumentArtifact;
 use Pushery\Billing\Models\InvoiceRecord;
 
@@ -70,6 +71,12 @@ final readonly class DocumentArtifactStore
      * A mismatch is information, not a failure: it says the data underneath has moved since. What must never
      * happen is that a caller receives the re-render believing it to be the original — which is exactly what
      * a store that only kept the row and re-rendered on demand would do, every time, silently.
+     *
+     * A document that can no longer be written as an e-invoice, because it states no tax basis, has nothing to
+     * compare with: this throws {@see EInvoiceWithoutTaxBasis} for it, also where its XML was stored earlier.
+     * {@see self::issued()} keeps returning what was stored.
+     *
+     * @throws EInvoiceWithoutTaxBasis
      */
     public function matchesIssued(InvoiceRecord $invoice, string $syntax): bool
     {

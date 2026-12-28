@@ -91,6 +91,7 @@ use Pushery\Billing\Support\CheckoutUrls;
 use Pushery\Billing\Support\CreditLedger;
 use Pushery\Billing\Support\CycleItemPricer;
 use Pushery\Billing\Support\CyclePaymentReconciler;
+use Pushery\Billing\Support\LineDescriptions;
 use Pushery\Billing\Support\LocalAnnualTerms;
 use Pushery\Billing\Support\LocalBillingEngine;
 use Pushery\Billing\Support\LocalSeatBilling;
@@ -219,7 +220,7 @@ final class MollieServiceProvider extends ServiceProvider
         // bill that closes the period, each tier for the days it held.
         $this->app->bind(ProrationStrategy::class, static fn (Container $app): ProrationStrategy => new LocalProrationStrategy(
             $app->make(ArrearsProrationStrategy::class),
-            new InAdvanceProrationStrategy(self::restOfPeriod($app), $app->make(PlanCatalog::class), $app->make(BillingEventLog::class)),
+            new InAdvanceProrationStrategy(self::restOfPeriod($app), $app->make(PlanCatalog::class), $app->make(BillingEventLog::class), $app->make(LineDescriptions::class)),
         ));
         $this->app->bind(PaymentMethods::class, MolliePaymentMethods::class);
         // A fallback is charged by the engine below, so only this driver can keep the promise and only here is it bound.
@@ -261,7 +262,7 @@ final class MollieServiceProvider extends ServiceProvider
         $this->app->bind(UpcomingInvoice::class, static fn (Container $app): UpcomingInvoice => new LocalUpcomingInvoice(self::engine($app), 'mollie'));
         // Seats live on the local subscription. In arrears the cycle bills each quantity for the days it held; in
         // advance a change squares the rest of the paid period at once.
-        $this->app->bind(SeatBilling::class, static fn (Container $app): SeatBilling => new LocalSeatBilling('mollie', self::restOfPeriod($app), $app->make(PlanCatalog::class)));
+        $this->app->bind(SeatBilling::class, static fn (Container $app): SeatBilling => new LocalSeatBilling('mollie', self::restOfPeriod($app), $app->make(PlanCatalog::class), $app->make(LineDescriptions::class)));
         // A late fee is an open order of its own here, collected once a cycle of the owner has been paid. It cannot
         // be a line of the cycle: its document is outside the scope of VAT, and that category shares a document
         // with no other.
@@ -435,6 +436,7 @@ final class MollieServiceProvider extends ServiceProvider
             $app->make(PriceChanges::class),
             $app->make(DefaultInterest::class),
             $app->make(OrderTaxBasis::class),
+            $app->make(LineDescriptions::class),
         );
     }
 

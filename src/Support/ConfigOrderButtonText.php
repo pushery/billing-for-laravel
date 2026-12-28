@@ -6,7 +6,6 @@ namespace Pushery\Billing\Support;
 
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Facades\Lang;
 use Pushery\Billing\Contracts\OrderButtonText;
 use Pushery\Billing\Enums\BillingInterval;
 
@@ -35,10 +34,10 @@ final readonly class ConfigOrderButtonText implements OrderButtonText
         $default = $this->defaultInterval($tierKey);
 
         if (is_array($entry)) {
-            return $this->translated($entry[($interval ?? $default)->value] ?? null);
+            return ConfiguredText::from($entry[($interval ?? $default)->value] ?? null);
         }
 
-        return ! $interval instanceof BillingInterval || $interval === $default ? $this->translated($entry) : null;
+        return ! $interval instanceof BillingInterval || $interval === $default ? ConfiguredText::from($entry) : null;
     }
 
     public function forAddon(Model $billable, string $addonKey): ?string
@@ -52,7 +51,7 @@ final readonly class ConfigOrderButtonText implements OrderButtonText
         // the path would read it as one more level.
         $entries = $this->config->get($map);
 
-        return $this->translated(is_array($entries) ? ($entries[$key] ?? null) : null);
+        return ConfiguredText::from(is_array($entries) ? ($entries[$key] ?? null) : null);
     }
 
     /** The tier's own interval, which its single text describes: `billing.tiers.<key>.interval`, a month without one. */
@@ -61,21 +60,5 @@ final readonly class ConfigOrderButtonText implements OrderButtonText
         $configured = KeyedConfig::setting($this->config, 'billing.tiers', $tierKey, 'interval');
 
         return (is_string($configured) ? BillingInterval::tryFrom($configured) : null) ?? BillingInterval::Month;
-    }
-
-    /**
-     * An entry as the text it stands for: a translation key in the request's locale, else the text as written.
-     *
-     * @param  mixed  $entry  a value of the package's config, which a host may have set to any type
-     */
-    private function translated(mixed $entry): ?string
-    {
-        if (! is_string($entry) || trim($entry) === '') {
-            return null;
-        }
-
-        $text = Lang::has($entry) ? Lang::get($entry) : $entry;
-
-        return is_string($text) && trim($text) !== '' ? trim($text) : null;
     }
 }

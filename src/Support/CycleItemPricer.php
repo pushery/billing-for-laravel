@@ -39,6 +39,11 @@ final readonly class CycleItemPricer
     public function __construct(
         private CycleAmountResolver $amounts,
         private PeriodResolver $periods,
+        /**
+         * Names each line after the catalog, in the language of its document. Optional, so a driver that builds this
+         * without it keeps the key as the line's text.
+         */
+        private ?LineDescriptions $descriptions = null,
     ) {}
 
     /**
@@ -71,6 +76,7 @@ final readonly class CycleItemPricer
         // read against the current period would count the days since the rollover — a smaller number,
         // always wrong, and never obviously wrong on the invoice.
         $period = $this->periods->forOwner($owner, $start);
+        $locale = LineDescriptions::languageFor($owner);
 
         $drafts = [];
 
@@ -82,7 +88,7 @@ final readonly class CycleItemPricer
             // into a unit price and a count here would be guesswork about arithmetic the resolver already
             // did, and the two could disagree.
             $drafts[] = new OrderItemDraft(
-                $item->plan_key,
+                $this->descriptions?->forItem($item, $period, $this->amounts, $locale) ?? $item->plan_key,
                 $amount->minorUnits,
                 1,
                 $amount->currency,

@@ -15,12 +15,15 @@ use Illuminate\Support\Facades\Lang;
  *
  * A name can also coincide with a translation group, as the key `pro` does with a `lang/en/pro.php`. The
  * translator then answers with that whole group as an array, and the name comes back as it is instead.
+ *
+ * A text that is written for a later reader, such as a line of an invoice, names that reader's language; without one
+ * the name is translated into the language in force.
  */
 final class CatalogLabel
 {
-    public static function translate(string $label): string
+    public static function translate(string $label, ?string $locale = null): string
     {
-        $translated = Lang::get($label);
+        $translated = Lang::get($label, [], $locale);
 
         return is_string($translated) ? $translated : $label;
     }

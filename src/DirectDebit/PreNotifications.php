@@ -32,8 +32,9 @@ use Throwable;
  *
  * - The newest notice for a subscription covers its amount on each later due date as well, so a subscription whose
  *   amount stays the same is announced once. A different amount needs a new notice, and so does another mandate.
- * - A notice that names an order covers that order's charge alone: the rest of a period after a change, a late
- *   fee, or the retry of a cycle the bank returned.
+ * - A notice that names an order covers one debit of that order's charge: the rest of a period after a change, a late
+ *   fee, or the retry of a cycle the bank returned. That debit uses the notice up ({@see self::markDrawn()}), so a
+ *   further debit of the same order is announced again.
  */
 final readonly class PreNotifications
 {
@@ -84,15 +85,32 @@ final readonly class PreNotifications
             ->first();
     }
 
-    /** The newest notice for this order's charge against this mandate, or null when there is none. */
+    /** The newest unused notice for this order's charge against this mandate, or null when there is none. */
     public function forCharge(PaymentMandate $mandate, Order $order): ?DirectDebitNotice
     {
         return DirectDebitNotice::model()::query()
             ->where('provider', $mandate->provider)
             ->where('mandate_reference', $mandate->mandate_reference)
             ->where('order_id', $order->getKey())
+            ->whereNull('drawn_at')
             ->orderByDesc('id')
             ->first();
+    }
+
+    /**
+     * Use up the notices of this order's charge, as the order is about to be charged.
+     *
+     * A notice that names an order announces one debit. A further debit of the same order, after the bank returned this
+     * one or a claim of it was released, is announced again. Every notice of the order is used up, whatever mandate it
+     * names, so that none of them can carry a later debit. A subscription's own notices name no order and stay as they
+     * are.
+     */
+    public function markDrawn(Order $order): void
+    {
+        DirectDebitNotice::model()::query()
+            ->where('order_id', $order->getKey())
+            ->whereNull('drawn_at')
+            ->update(['drawn_at' => DirectDebitNotice::resolve()->fromDateTime(Carbon::now()->utc())]);
     }
 
     /** Whether a notice announced this amount. */

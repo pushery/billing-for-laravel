@@ -12,6 +12,7 @@ use Pushery\Billing\Marketplace\SettlementCorrectionIssuer;
 use Pushery\Billing\Models\CreditLedgerEntry;
 use Pushery\Billing\Models\InvoiceRecord;
 use Pushery\Billing\Support\CreditConsumption;
+use Pushery\Billing\Support\DocumentLineTexts;
 
 /**
  * The correcting document a redeemed proration credit owes the invoice it came out of.
@@ -162,6 +163,7 @@ final readonly class ProrationCreditCorrectionIssuer
 
         $issuedAt = Carbon::now();
         $split = CorrectionTax::of($original, $minor);
+        $locale = $original->languageOfItsDocuments();
 
         return InvoiceRecord::model()::query()->create([
             'provider' => $original->provider,
@@ -184,6 +186,7 @@ final readonly class ProrationCreditCorrectionIssuer
                 'subtotal_minor' => $split?->net,
                 'tax_minor' => $split?->tax,
                 'currency' => $original->currency,
+                'locale' => $locale,
                 // The frozen characteristics of the supply being reduced, copied rather than re-derived.
                 // They are what the revenue account is resolved from, and a correction shares the tax
                 // position of the supply it corrects — determining it again here would be a second opinion
@@ -192,9 +195,12 @@ final readonly class ProrationCreditCorrectionIssuer
                 ...$original->taxPosition(),
                 'status' => InvoiceStatus::Refunded,
                 'issued_at' => $issuedAt,
+                // The correction names the parties of the invoice it reduces. The seller may have moved since, and
+                // only where that invoice names none does the correction freeze today's.
+                'seller' => $original->seller,
                 'buyer' => $original->buyer,
                 'lines' => [[
-                    'description' => sprintf('Reduction of consideration on %s', $original->number ?? 'invoice'),
+                    'description' => DocumentLineTexts::forReductionOfConsideration($original->number, $locale),
                     'quantity' => 1,
                     'unit_price_minor' => $split->net ?? $minor,
                     'total_minor' => $minor,

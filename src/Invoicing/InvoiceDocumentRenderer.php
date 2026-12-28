@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Invoicing;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Contracts\View\Factory as ViewFactory;
 use Illuminate\Support\Facades\Lang;
 use Illuminate\Support\Traits\Localizable;
@@ -11,8 +12,10 @@ use Pushery\Billing\Contracts\PdfRenderer;
 use Pushery\Billing\Contracts\SellerPartyResolver;
 use Pushery\Billing\Enums\TaxationBasis;
 use Pushery\Billing\Models\InvoiceRecord;
+use Pushery\Billing\Support\LocalizedDate;
 use Pushery\Billing\Support\LocalizedMoney;
 use Pushery\Billing\Support\LocalizedNumber;
+use Pushery\Billing\Support\RecordsFile;
 use Pushery\Billing\ValueObjects\Money;
 
 /**
@@ -87,6 +90,14 @@ final readonly class InvoiceDocumentRenderer
         $locale = Lang::getLocale();
         $lines = $this->lines($invoice, $currency, $locale);
 
+        // When the supply took place, from the columns the XML writers read: BT-73 and BT-74, both ends or neither,
+        // and BT-72. A period of one day is stated as that day, and once where it is the delivery day as well.
+        $from = $invoice->service_period_start?->format('Y-m-d');
+        $to = $invoice->service_period_end?->format('Y-m-d');
+        $period = $this->period($from, $to);
+        $delivered = $this->day($invoice->delivered_on?->format('Y-m-d'));
+        $supplyDays = array_values(array_unique(array_filter([$period['day'], $delivered])));
+
         // An amount collected on behalf of another party is part of what was paid and none of the issuer's supply, so
         // the rate and the tax are stated over the rest, and the amount stands apart between them and the total.
         $collected = $this->collectedMinor($invoice);
@@ -133,11 +144,15 @@ final readonly class InvoiceDocumentRenderer
             'selfBilled' => $invoice->isSelfBilled(),
             'correctsNumber' => $invoice->credited_invoice_number,
             'reinstatesNumber' => $invoice->reinstatedInvoiceNumber(),
+            'servicePeriod' => $period['range'],
+            'supplyDays' => $supplyDays,
             'reverseCharge' => (bool) $invoice->reverse_charge,
-            'vatNote' => is_string($invoice->vat_note) ? $invoice->vat_note : null,
+            'vatNote' => $this->vatNote($invoice),
+            'note' => $invoice->note,
             'lines' => $lines,
             'subtotal' => LocalizedMoney::format(Money::of($subtotal, $currency), $locale),
-            'tax' => LocalizedMoney::format(Money::of($tax, $currency), $locale),
+            // A dash where nobody determined the tax; under a reverse charge it is settled, at nothing.
+            'tax' => $invoice->tax_minor === null && ! $invoice->reverse_charge ? '—' : LocalizedMoney::format(Money::of($tax, $currency), $locale),
             'total' => LocalizedMoney::format(Money::of($invoice->total_minor, $currency), $locale),
             'collected' => $collected === 0 ? null : LocalizedMoney::format(Money::of($collected, $currency), $locale),
             'supplyTotal' => LocalizedMoney::format(Money::of($invoice->total_minor - $collected, $currency), $locale),
@@ -171,6 +186,19 @@ final readonly class InvoiceDocumentRenderer
         return $collected;
     }
 
+    /**
+     * The note below the totals: the one stored on the document, or what the sale of a multi-purpose voucher says about
+     * its tax, from the key BT-120 reads. Read in the language of the document, which html() has made the current one.
+     */
+    private function vatNote(InvoiceRecord $invoice): ?string
+    {
+        $stored = is_string($invoice->vat_note) ? $invoice->vat_note : null;
+
+        return ($stored ?? '') === '' && EnInvoiceTaxCategory::isMultiPurposeVoucherSale($invoice)
+            ? (string) Lang::get('billing::invoice.multi_purpose_voucher_note')
+            : $stored;
+    }
+
     /** The single rate a short receipt states beside its gross, or null where the document itemizes. */
     private function rateLabel(InvoiceRecord $invoice, string $locale): ?string
     {
@@ -180,12 +208,55 @@ final readonly class InvoiceDocumentRenderer
     }
 
     /**
-     * @return list<array{description: string, quantity: string, unitPrice: string, net: string, rate: string}>
+     * A period as the document writes it: a range, the one day where it starts and ends on the same one, or nothing
+     * where it lacks an end.
+     *
+     * @return array{range: array{from: string, to: string}|null, day: string|null}
+     */
+    private function period(?string $from, ?string $to): array
+    {
+        $first = $this->day($from);
+        $last = $this->day($to);
+
+        if ($first === null || $last === null) {
+            return ['range' => null, 'day' => null];
+        }
+
+        if ($first === $last) {
+            return ['range' => null, 'day' => $first];
+        }
+
+        return ['range' => ['from' => $first, 'to' => $last], 'day' => null];
+    }
+
+    /**
+     * A day written out in the language of the document, or null where the stored text is no date. It stays the day that
+     * is stored: nothing converts it into another time zone.
+     */
+    private function day(?string $day): ?string
+    {
+        // A line holds whatever the application stored, so only a date written as one is read, a time after it left out.
+        $date = $day !== null && preg_match('/^\d{4}-\d{2}-\d{2}(?=$|[T ])/', $day) === 1 ? RecordsFile::day(substr($day, 0, 10)) : null;
+
+        return $date instanceof CarbonImmutable ? LocalizedDate::long($date) : null;
+    }
+
+    /**
+     * @return list<array{description: string, quantity: string, unitPrice: string, net: string, rate: string, period: array{from: string, to: string}|null, day: string|null}>
      */
     private function lines(InvoiceRecord $invoice, string $currency, string $locale): array
     {
         $raw = $invoice->getAttribute('lines');
         $out = [];
+        $from = $invoice->service_period_start?->format('Y-m-d');
+        $to = $invoice->service_period_end?->format('Y-m-d');
+        // Without both ends the document states no period, so every period of a line differs from it.
+        $documentPeriod = $from === null || $to === null ? [null, null] : [$from, $to];
+        // A voucher sale is outside the scope of VAT, and no line of it states a rate.
+        $voucher = EnInvoiceTaxCategory::isMultiPurposeVoucherSale($invoice);
+        // Where the document states its tax, what was paid for a line without a net is a gross amount, and it would not
+        // add up with the net total below the lines.
+        $taxStated = $invoice->tax_minor !== null;
 
         foreach (is_array($raw) ? $raw : [] as $line) {
             if (! is_array($line)) {
@@ -193,13 +264,19 @@ final readonly class InvoiceDocumentRenderer
             }
 
             $parsed = Line::fromArray($line);
+            // A line states its period only where it is another one than the head of the document already names.
+            $own = [$parsed->periodStart, $parsed->periodEnd] !== $documentPeriod;
+            $period = $this->period($own ? $parsed->periodStart : null, $own ? $parsed->periodEnd : null);
             $out[] = [
                 'description' => $parsed->description,
                 'quantity' => $parsed->quantity,
                 'unitPrice' => LocalizedMoney::format(Money::of($parsed->unitPriceMinor, $currency), $locale),
-                'net' => LocalizedMoney::format(Money::of($parsed->netMinor, $currency), $locale),
-                // A dash where the line has no rate: an amount collected on behalf of another party is not taxed at 0 %.
-                'rate' => $parsed->taxRate === null ? '—' : LocalizedNumber::percent($parsed->taxRate, $locale),
+                'net' => $parsed->netUnstated && $taxStated ? '—' : LocalizedMoney::format(Money::of($parsed->netMinor, $currency), $locale),
+                // A dash where no rate is stated: an amount collected on behalf of another party is not taxed at 0 %,
+                // and neither is a line whose net was never stated, or one of a voucher sale.
+                'rate' => $voucher || $parsed->netUnstated || $parsed->taxRate === null ? '—' : LocalizedNumber::percent($parsed->taxRate, $locale),
+                'period' => $period['range'],
+                'day' => $period['day'],
             ];
         }
 
@@ -218,14 +295,14 @@ final readonly class InvoiceDocumentRenderer
      * A hybrid format exists so that a person and a machine read the same invoice. Two answers to "who
      * supplied this" is not an imprecision; which one counts depends on which software opens the file.
      *
-     * For a document with no snapshot the resolver's default is the platform company, so a single-seller
-     * invoice names the company configured in `billing.company`.
+     * For a document whose snapshot names no seller ({@see InvoiceRecord::namesASeller()}) the resolver's default is
+     * the platform company, so a single-seller invoice names the company configured in `billing.company`.
      */
     private function seller(InvoiceRecord $invoice): Party
     {
         $snapshot = $invoice->getAttribute('seller');
 
-        if (is_array($snapshot)) {
+        if (is_array($snapshot) && $invoice->namesASeller($snapshot)) {
             return Party::fromArray($snapshot);
         }
 

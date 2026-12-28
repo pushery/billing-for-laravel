@@ -14,6 +14,7 @@ use Pushery\Billing\Invoicing\CreditNoteNumber;
 use Pushery\Billing\Invoicing\LocalInvoiceCredit;
 use Pushery\Billing\Models\InvoiceRecord;
 use Pushery\Billing\Support\BillingConnection;
+use Pushery\Billing\Support\DocumentLineTexts;
 use RuntimeException;
 
 /**
@@ -139,6 +140,7 @@ final readonly class IssueLocalCreditNote implements DedupesOnReference
         // the backstop if the reasoning above is ever wrong: a duplicate raises rather than issues a second
         // numbered document. What is gained is that a branch no run can enter stops looking like a guard.
         $issuedAt = Carbon::now();
+        $locale = $invoice->languageOfItsDocuments();
 
         InvoiceRecord::model()::query()->create([
             'provider' => $invoice->provider,
@@ -156,6 +158,7 @@ final readonly class IssueLocalCreditNote implements DedupesOnReference
                 'subtotal_minor' => $split?->net,
                 'tax_minor' => $split?->tax,
                 'currency' => $event->cumulativeRefunded->currency,
+                'locale' => $locale,
                 // The frozen tax position of the supply being reduced, copied rather than left null.
                 //
                 // These three are exactly what `DatevExport::fanRevenueAccount()` resolves the revenue
@@ -176,9 +179,12 @@ final readonly class IssueLocalCreditNote implements DedupesOnReference
                 ...$invoice->taxPosition(),
                 'status' => InvoiceStatus::Refunded,
                 'issued_at' => $issuedAt,
+                // The note names the parties of the invoice it reduces. The seller may have moved since, and only
+                // where that invoice names none does the note freeze today's.
+                'seller' => $invoice->seller,
                 'buyer' => $invoice->buyer,
                 'lines' => [[
-                    'description' => sprintf('Refund of %s', $invoice->number ?? 'invoice'),
+                    'description' => DocumentLineTexts::forRefund($invoice->number, $locale),
                     'quantity' => 1,
                     'unit_price_minor' => $split->net ?? $credited,
                     'total_minor' => $credited,

@@ -32,6 +32,7 @@ Everything crosses a small set of contracts, so your app talks to _billing_ — 
 - **Entitlements & seats** — a separate `License` gate for what a tier _unlocks_ (feature grants + numeric limits), independent of what it costs, plus team seats and a User-XOR-Team owner model.
 - **Dunning, suspension & tax** — a config-driven multi-level dunning ladder, a per-surface `423 Locked` suspension gate driven by a stored delinquency clock (outage-safe), and provider tax (Stripe Tax) on the invoice with a pluggable `TaxCalculator` seam for a local computation path.
 - **E-invoicing** — dependency-free **EN 16931** writers in both syntaxes (**XRechnung** UBL and **ZUGFeRD / Factur-X** CII), an optional hybrid **PDF/A-3** embed, and a **DATEV** (EXTF Buchungsstapel) export.
+- **Issued documents keep their seller** — a move or a rename changes only what is written afterwards. For documents written before this, run `php artisan billing:invoices:freeze-seller` once before you change `billing.company` (`--before=YYYY-MM-DD` takes only the documents issued before that day, `--dry-run` only counts).
 - **Security-first** — a `billing.enabled` master switch that makes the whole surface disappear, a scoped Content-Security-Policy for the hub, a fail-closed money-eligibility gate, and card capture that happens on the provider's own hosted page, so no card data ever touches your app (PCI SAQ-A).
 
 ## Requirements

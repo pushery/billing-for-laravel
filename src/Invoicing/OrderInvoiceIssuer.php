@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Carbon;
 use Pushery\Billing\Contracts\BuyerPartyResolver;
+use Pushery\Billing\Contracts\GuardsInvoices;
 use Pushery\Billing\Enums\InvoiceStatus;
 use Pushery\Billing\Enums\TaxArchetype;
 use Pushery\Billing\Enums\TaxExemptionReason;
@@ -70,9 +71,10 @@ use Throwable;
  * exemption, false under a taxable supply, and nobody determined which. The argument that makes zero
  * unacceptable makes this unacceptable for exactly the same reason, one column over.
  *
- * A reader sees no difference between the two: `InvoiceDocumentRenderer` falls
- * back to `total_minor - (tax_minor ?? 0)`, and the e-invoice path in {@see Concerns\NormalizesInvoiceModel}
- * sums the frozen lines whenever there are any — which this issuer always writes.
+ * The page sees no difference between the two, since `InvoiceDocumentRenderer` falls back to
+ * `total_minor - (tax_minor ?? 0)`. The e-invoice does: the lines of a document without a basis state no net, and
+ * {@see Concerns\NormalizesInvoiceModel} then writes none, except for the sale of a multi-purpose voucher, which it
+ * states as outside the scope of VAT.
  *
  * ## The buyer is frozen like the lines
  *
@@ -91,6 +93,13 @@ use Throwable;
  * only be canceled and issued again. So a failure ends the issuing before a number is drawn, as a failure to write
  * the document does. Both are reported and announced as {@see InvoiceNotIssued}, and the order stays without an
  * invoice until {@see issue()} runs for it again.
+ *
+ * ## An application may refuse the invoice
+ *
+ * {@see GuardsInvoices} is asked about the invoice once its row is written, before the transaction commits, so it
+ * sees the document whole.
+ * Where it throws, the row and its number go back with the transaction, and the refusal is reported and announced as
+ * a failure to write the document is.
  */
 final readonly class OrderInvoiceIssuer
 {
@@ -112,6 +121,8 @@ final readonly class OrderInvoiceIssuer
         private OrderTaxBasis $basis,
         /** Required for the same reason: a default here would never be resolved. */
         private BuyerPartyResolver $buyers,
+        /** Required for the same reason too: with a default, no application's guard would ever be asked. */
+        private GuardsInvoices $guard,
     ) {}
 
     /**
@@ -221,6 +232,10 @@ final readonly class OrderInvoiceIssuer
         $invoice->fill($this->buyerAttributes($invoice, $tax));
         $invoice->save();
 
+        // Asked once the document is whole, language and note included, which the model writes as it is saved. A
+        // refusal ends the transaction as any failure does, so the row and its number go back.
+        $this->guard->check($invoice);
+
         return $invoice;
     }
 
@@ -230,7 +245,7 @@ final readonly class OrderInvoiceIssuer
      * Stated rather than left null, and that is the difference to a document without a basis. Null says nobody
      * determined the tax; here it is determined, and the answer is that the payment is outside the scope of VAT
      * ({@see TaxExemptionReason::NotConsideration}, which carries the sources). The e-invoice renders category O
-     * from the reason, and O states no rate.
+     * from the reason, with no rate on a line; its breakdown states none in CII and 0 in XRechnung.
      *
      * @return array<string, mixed>
      */
@@ -378,13 +393,12 @@ final readonly class OrderInvoiceIssuer
      * A discount or a credit line carries a negative total and is kept as such: an invoice that shows the
      * gross and nets the discount away tells the reader a price that was never charged.
      *
-     * The order was priced gross, and a document line is read for its net, its net unit price and its rate:
-     * {@see Line::fromArray()} takes a missing net as zero and a missing rate as 0%. Frozen with neither, every
-     * e-invoice of this engine stated 0.00 in category Z and every line on the page showed 0%. So the
-     * determined tax is shared out over the lines in proportion to their totals, which makes the line nets add
-     * up to the document's net exactly, and each line carries the statutory rate the supply was taxed at. A late
-     * fee is outside the scope of the tax, so its lines are their totals at 0%. A document with no basis states
-     * neither, as it states no net and no tax above them.
+     * The order was priced gross, and a document line is read for its net, its net unit price and its rate. So the
+     * determined tax is shared out over the lines in proportion to their totals, which makes the line nets add up to
+     * the document's net exactly, and each line carries the statutory rate the supply was taxed at. A late fee is
+     * outside the scope of the tax, so its lines are their totals at 0%. A document with no basis states neither, as
+     * it states no net and no tax above them: {@see Line::fromArray()} then reads a line's total as its amount and
+     * says that its net was never stated.
      *
      * The lines are the supply's ({@see OrderSupply}): a credit that paid part of the order is not one of them.
      * It is a payment, and a line of it would carry a net and a rate the document's own net does not.

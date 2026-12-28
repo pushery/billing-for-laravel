@@ -191,16 +191,17 @@ class Order extends Model
      *    direction, so its absence is the closest thing there is to "the provider was never called".
      *    It is not a proof: a process that died mid-call leaves no reference and may still have created
      *    a payment. That residual is why releasing a claim is an operator's decision and not a sweep's;
-     *  - **older than {@see self::ABANDONED_CLAIM_HOURS}** — a charge takes seconds to a minute, so a
-     *    younger claim is almost certainly still in flight, and acting on one is how a cycle gets billed
-     *    twice by a process racing itself.
+     *  - **the attempt is older than {@see self::ABANDONED_CLAIM_HOURS}** — a charge takes seconds to a
+     *    minute, so a younger claim is almost certainly still in flight, and acting on one is how a cycle
+     *    gets billed twice by a process racing itself. The time of the attempt counts, which is when the
+     *    row last moved, not the day the order was written: the same order is claimed anew for every retry.
      */
     public function isAbandonedClaim(?CarbonInterface $now = null): bool
     {
         return $this->status === OrderStatus::Processing
             && $this->payment_reference === null
-            && $this->created_at instanceof CarbonInterface
-            && $this->created_at->lessThan($this->abandonedBefore($now));
+            && $this->updated_at instanceof CarbonInterface
+            && $this->updated_at->lessThan($this->abandonedBefore($now));
     }
 
     /**
@@ -217,10 +218,10 @@ class Order extends Model
     {
         $query->where('status', OrderStatus::Processing)
             ->whereNull('payment_reference')
-            ->where('created_at', '<', $this->abandonedBefore($now));
+            ->where('updated_at', '<', $this->abandonedBefore($now));
     }
 
-    /** The instant a claim must predate to count as abandoned. */
+    /** The instant an attempt must predate for its claim to count as abandoned. */
     private function abandonedBefore(?CarbonInterface $now = null): CarbonInterface
     {
         return ($now instanceof CarbonInterface ? $now->copy() : Carbon::now())

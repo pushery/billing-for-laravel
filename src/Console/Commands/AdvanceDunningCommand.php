@@ -18,6 +18,7 @@ use Pushery\Billing\Dunning\ConfigDunningLadder;
 use Pushery\Billing\Enums\AuditSource;
 use Pushery\Billing\Models\Subscription;
 use Pushery\Billing\Support\BillingEventLog;
+use Pushery\Billing\Support\LineDescriptions;
 use Pushery\Billing\ValueObjects\DunningLevel;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Formatter\OutputFormatter;
@@ -40,7 +41,7 @@ final class AdvanceDunningCommand extends Command
 
     protected $description = 'Advance the dunning ladder for delinquent owners (send the next warning, charge its fee).';
 
-    public function handle(ConfigDunningLadder $ladder, SuspensionNotifier $notifier, LateFees $fees, BillingEventLog $log): int
+    public function handle(ConfigDunningLadder $ladder, SuspensionNotifier $notifier, LateFees $fees, BillingEventLog $log, LineDescriptions $descriptions): int
     {
         $levels = $ladder->levels();
         $dryRun = $this->option('dry-run') === true;
@@ -50,7 +51,7 @@ final class AdvanceDunningCommand extends Command
 
         Subscription::model()::query()->whereNotNull('delinquent_since')->chunkById(100,
             /** @param Collection<int, Subscription> $subscriptions */
-            function (Collection $subscriptions) use ($levels, $notifier, $fees, $log, $dryRun, $now, &$advanced, &$failed): void {
+            function (Collection $subscriptions) use ($levels, $notifier, $fees, $log, $descriptions, $dryRun, $now, &$advanced, &$failed): void {
                 foreach ($subscriptions as $subscription) {
                     $next = $levels[$subscription->dunning_level] ?? null;
                     // No further rung to climb (already at the top), or its day has not arrived yet.
@@ -77,7 +78,7 @@ final class AdvanceDunningCommand extends Command
                     // the ladder for every subscription after it. It is reported and tried again on the next run, where
                     // its rung has still not been recorded.
                     try {
-                        $this->advance($subscription, $owner, $next, $notifier, $fees, $log);
+                        $this->advance($subscription, $owner, $next, $notifier, $fees, $log, $descriptions);
                         $advanced++;
                     } catch (Throwable $e) {
                         $failed++;
@@ -105,10 +106,13 @@ final class AdvanceDunningCommand extends Command
      * the customer is warned about a fee that was never charged, and the next run does not warn them a second
      * time for a rung they have not reached. The fee's reference keeps a retry from charging it twice.
      */
-    private function advance(Subscription $subscription, Model $owner, DunningLevel $next, SuspensionNotifier $notifier, LateFees $fees, BillingEventLog $log): void
+    private function advance(Subscription $subscription, Model $owner, DunningLevel $next, SuspensionNotifier $notifier, LateFees $fees, BillingEventLog $log, LineDescriptions $descriptions): void
     {
         if ($next->hasFee()) {
-            $fees->apply($owner, $next->fee, $this->feeReference($subscription, $next), "Late fee ({$next->label})", $subscription);
+            // The line of the fee on its document, or on the provider's next invoice, so it speaks the owner's language.
+            $text = $descriptions->forLateFee($next->label, LineDescriptions::languageFor($owner));
+
+            $fees->apply($owner, $next->fee, $this->feeReference($subscription, $next), $text, $subscription);
         }
 
         $notifier->suspensionWarning($owner, $next->fee);

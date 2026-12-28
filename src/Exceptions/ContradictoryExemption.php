@@ -51,10 +51,10 @@ final class ContradictoryExemption extends RuntimeException
     /**
      * A service frozen as outside the scope of VAT, on a document that also states tax.
      *
-     * EN 16931 category `O` is exclusive (BR-O-11) and the BR-O-* rules forbid such a document stating a
-     * tax amount or a rate at all. So this is not a category to soften but a document that cannot exist:
-     * a conformant validator rejects it outright, and an invalid invoice is worse than an imprecise one
-     * because it cannot be filed.
+     * EN 16931 category `O` is exclusive (BR-O-11). Such a document charges no tax and states no rate on a line
+     * (BR-O-05), and its breakdown states no rate in CII and 0 in XRechnung. So this is not a category to soften
+     * but a document that cannot exist: a conformant validator rejects it outright, and an invalid invoice is worse
+     * than an imprecise one because it cannot be filed.
      *
      * Refused rather than downgraded to `Z`. A downgrade would file a supply the platform froze as outside
      * the scope of tax as though the tax had reached it — the very statement the freeze exists to prevent.
@@ -64,7 +64,7 @@ final class ContradictoryExemption extends RuntimeException
         return new self(
             'This document is frozen as a service supplied outside the union — EN 16931 category O, outside '
             ."the scope of VAT — but carries a band taxed at {$rate}%. Category O is exclusive (BR-O-11) and "
-            .'may not state a tax rate or amount, so this cannot be issued as one document. Split it: the '
+            .'may not state any tax, so this cannot be issued as one document. Split it: the '
             .'out-of-scope service on its own document, the taxed supply on another.'
         );
     }
@@ -79,7 +79,7 @@ final class ContradictoryExemption extends RuntimeException
         return new self(
             'This document is frozen as a payment that is not the consideration for any supply, such as a late fee '
             ."— EN 16931 category O, outside the scope of VAT — but carries a band taxed at {$rate}%. Category O is "
-            .'exclusive (BR-O-11) and may not state a tax rate or amount. The payment belongs on its own document.'
+            .'exclusive (BR-O-11) and may not state any tax. The payment belongs on its own document.'
         );
     }
 

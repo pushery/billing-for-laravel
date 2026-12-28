@@ -22,6 +22,10 @@
         table.totals td.num { text-align: right; }
         table.totals tr.total td { border-top: 2px solid #1a1a1a; font-weight: bold; }
         .note { margin-top: 24px; }
+{{-- The rule and the paragraph of the application's note start at the margin, so a document without one renders
+     without any trace of them. --}}@if (($note ?? '') !== '')
+        p.application { white-space: pre-line; }
+@endif
     </style>
 </head>
 <body>
@@ -41,6 +45,13 @@
                  BT-25, so it does not read as a second charge for the same sale. --}}
             <br>{{ __('billing::invoice.reinstates', ['number' => $reinstatesNumber]) }}
         @endif
+{{-- When the supply took place, as the XML states it in BT-72 to BT-74. These directives start at the margin, so a
+     document that states neither a period nor a day renders without any trace of them. --}}@if ($servicePeriod)
+            <br>{{ __('billing::invoice.service_period', $servicePeriod) }}
+@endif
+@foreach ($supplyDays as $supplyDay)
+            <br>{{ __('billing::invoice.supplied_on', ['date' => $supplyDay]) }}
+@endforeach
     </p>
 
     @if ($selfBilled)
@@ -61,6 +72,9 @@
                 @if (! empty($seller['vat_id']))
                     <br>{{ __('billing::invoice.vat_id', ['id' => $seller['vat_id']]) }}
                 @endif
+{{-- Only a seller has one. At the margin, so a seller without it renders without any trace of these lines. --}}@if (! empty($seller['tax_number']))
+                    <br>{{ __('billing::invoice.tax_number', ['id' => $seller['tax_number']]) }}
+@endif
             </td>
             <td>
                 @if ($itemisesTax)
@@ -91,7 +105,7 @@
             <tbody>
                 @foreach ($lines as $line)
                     <tr>
-                        <td>{{ $line['description'] }}</td>
+                        <td>{{ $line['description'] }}@if ($line['period'])<br><span class="muted">{{ __('billing::invoice.service_period', $line['period']) }}</span>@elseif ($line['day'])<br><span class="muted">{{ __('billing::invoice.supplied_on', ['date' => $line['day']]) }}</span>@endif</td>
                         <td class="num">{{ $line['quantity'] }}</td>
                         <td class="num">{{ $line['unitPrice'] }}</td>
                         <td class="num">{{ $line['rate'] }}</td>
@@ -139,5 +153,8 @@
     @if ($reverseCharge || $vatNote)
         <p class="note muted">{{ $vatNote ?? __('billing::invoice.reverse_charge_note') }}</p>
     @endif
+{{-- What the application says on this document, as it was worded when the document was issued. --}}@if (($note ?? '') !== '')
+    <p class="note application">{{ $note }}</p>
+@endif
 </body>
 </html>

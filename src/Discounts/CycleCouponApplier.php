@@ -12,6 +12,7 @@ use Pushery\Billing\Enums\OrderItemType;
 use Pushery\Billing\Models\Coupon;
 use Pushery\Billing\Models\CouponRedemption;
 use Pushery\Billing\Models\Subscription;
+use Pushery\Billing\Support\LineDescriptions;
 use Pushery\Billing\ValueObjects\Discount;
 use Pushery\Billing\ValueObjects\Money;
 use Pushery\Billing\ValueObjects\OrderItemDraft;
@@ -58,6 +59,14 @@ use Pushery\Billing\ValueObjects\OrderItemDraft;
  */
 final readonly class CycleCouponApplier
 {
+    public function __construct(
+        /**
+         * Names the discount line in the language of its document. Optional, so a driver that builds this without it
+         * keeps the English text.
+         */
+        private ?LineDescriptions $descriptions = null,
+    ) {}
+
     /**
      * @param  list<OrderItemDraft>  $drafts
      * @param  (Closure(): ?int)|null  $rate  the rate the cycle is taxed at, in basis points, asked only by a coupon meant before tax
@@ -138,7 +147,7 @@ final readonly class CycleCouponApplier
         }
 
         $drafts[] = new OrderItemDraft(
-            "Discount ({$coupon->code})",
+            $this->descriptions?->forDiscount($coupon->code, LineDescriptions::languageFor($owner)) ?? "Discount ({$coupon->code})",
             -$reduction->minorUnits,
             1,
             $base->currency,

@@ -19,6 +19,8 @@ use Pushery\Billing\Enums\SupplyRegime;
 use Pushery\Billing\Enums\TaxExemptionReason;
 use Pushery\Billing\Invoicing\Party;
 use Pushery\Billing\Models\InvoiceRecord;
+use Pushery\Billing\Support\DocumentLineTexts;
+use Pushery\Billing\Support\LineDescriptions;
 use Pushery\Billing\Tax\UnionMembership;
 use Pushery\Billing\ValueObjects\DeemedSupplyOfGoodsTax;
 use Pushery\Billing\ValueObjects\Money;
@@ -202,6 +204,8 @@ final readonly class FanReceiptIssuer
             ? [$taxRateBps->net, $taxRateBps->tax]
             : $gross->baseFromMarkup($taxRateBps);
 
+        $locale = LineDescriptions::languageFor($buyerOwner);
+
         // Everything below is inside the closure for one reason: `issueOnce()` may not run it at all. A cycle
         // that already has a document returns that document, and a number drawn on the way to finding that
         // out would be a number no document carries.
@@ -212,6 +216,8 @@ final readonly class FanReceiptIssuer
             'currency' => $gross->currency,
             'status' => InvoiceStatus::Open,
             'issued_at' => $soldOn,
+            // The language of the line below, stated so that the two cannot differ.
+            'locale' => $locale,
             'subtotal_minor' => $net->minorUnits,
             'tax_minor' => $tax->minorUnits,
             'total_minor' => $gross->minorUnits,
@@ -317,7 +323,9 @@ final readonly class FanReceiptIssuer
             // document without a period renders byte-for-byte what it always did — the EN 16931 period terms
             // appear only when a period was actually supplied over time.
             'lines' => [array_filter([
-                'description' => $lineDescription ?? ($period instanceof ServicePeriod ? 'Subscription period' : 'Purchase'),
+                'description' => $lineDescription ?? ($period instanceof ServicePeriod
+                    ? DocumentLineTexts::forSubscriptionPeriod($locale)
+                    : DocumentLineTexts::forPurchase($locale)),
                 'quantity' => 1,
                 'unit' => 'C62',
                 'unit_price_minor' => $net->minorUnits,
@@ -439,6 +447,7 @@ final readonly class FanReceiptIssuer
         // binds for its merchants, before a number is drawn. Unbound, the resolver refuses rather than let an invoice
         // out that names nobody, as it does for a self-billed document.
         $merchant = $this->merchantParty->partyFor($sellerOwner)->toArray();
+        $locale = LineDescriptions::languageFor($sellerOwner);
 
         return $this->issueOnce(
             $sellerOwner,
@@ -450,6 +459,7 @@ final readonly class FanReceiptIssuer
                 'currency' => $feeGross->currency,
                 'status' => InvoiceStatus::Open,
                 'issued_at' => $soldOn,
+                'locale' => $locale,
                 // The commission alone, on every figure. The mediated sale is the merchant's supply: putting
                 // its gross in the total here would state somebody else's turnover on the platform's invoice.
                 'subtotal_minor' => $feeNet->minorUnits,
@@ -464,7 +474,7 @@ final readonly class FanReceiptIssuer
                 'buyer' => $merchant,
                 'lines' => [
                     [
-                        'description' => 'Commission',
+                        'description' => DocumentLineTexts::forCommission($locale),
                         'quantity' => 1,
                         'unit' => 'C62',
                         'unit_price_minor' => $feeNet->minorUnits,
@@ -722,6 +732,7 @@ final readonly class FanReceiptIssuer
         }
 
         [$feeNet, $feeTax] = $feeGross->baseFromMarkup($feeRateBps);
+        $locale = LineDescriptions::languageFor($buyerOwner);
 
         // Through the repeat guard, like every other buyer document — and the number is drawn inside the
         // closure, so a redelivery that finds an existing document never spends one. Writing directly meant
@@ -737,6 +748,7 @@ final readonly class FanReceiptIssuer
                 'currency' => $feeGross->currency,
                 'status' => InvoiceStatus::Open,
                 'issued_at' => $soldOn,
+                'locale' => $locale,
                 // The taxable base is the fee alone. The goods are stated on the document but are not part of
                 // what the platform is taxed on, because they are not the platform's supply.
                 'subtotal_minor' => $feeNet->minorUnits,
@@ -762,7 +774,7 @@ final readonly class FanReceiptIssuer
                 'buyer' => $buyer ?? [],
                 'lines' => [
                     [
-                        'description' => 'Purchase',
+                        'description' => DocumentLineTexts::forPurchase($locale),
                         'quantity' => 1,
                         'unit' => 'C62',
                         'unit_price_minor' => $goodsGross->minorUnits,
@@ -772,7 +784,7 @@ final readonly class FanReceiptIssuer
                         'tax_rate' => null,
                     ],
                     [
-                        'description' => 'Service fee',
+                        'description' => DocumentLineTexts::forServiceFee($locale),
                         'quantity' => 1,
                         'unit' => 'C62',
                         'unit_price_minor' => $feeNet->minorUnits,

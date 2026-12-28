@@ -39,6 +39,12 @@ final readonly class Party
      * @param  ?string  $contactEmail  the contact's email address (BT-43)
      * @param  ?string  $iban  the account a payment by credit transfer goes to (BT-84)
      * @param  ?string  $bic  the bank of that account (BT-86)
+     * @param  ?string  $registrationNumber  the number the party is registered under, such as in a commercial register
+     *                                       (BT-30 for a seller, BT-47 for a buyer)
+     * @param  ?string  $identifier  another number identifying the party, for a seller without a register entry
+     *                               (BT-29 for a seller, BT-46 for a buyer)
+     * @param  ?string  $taxNumber  the number a tax office registered a seller under (BT-32), for a seller with or without
+     *                              a VAT identification number. EN 16931 has no such term for a buyer
      */
     public function __construct(
         public string $name,
@@ -54,6 +60,9 @@ final readonly class Party
         public ?string $contactEmail = null,
         public ?string $iban = null,
         public ?string $bic = null,
+        public ?string $registrationNumber = null,
+        public ?string $identifier = null,
+        public ?string $taxNumber = null,
     ) {}
 
     /**
@@ -61,13 +70,14 @@ final readonly class Party
      *
      * The resolved endpoint is stored explicitly (as `endpoint_id`, which fromArray takes verbatim), so a
      * party frozen onto a document reconstructs identically — the same electronic address it was issued
-     * with, not one re-derived later from a changed rule.
+     * with, not one re-derived later from a changed rule. The registration number, the identifier and the tax
+     * number are stored only where the party has them.
      *
      * @return array<string, ?string>
      */
     public function toArray(): array
     {
-        return [
+        $snapshot = [
             'name' => $this->name,
             'address' => $this->address,
             'postcode' => $this->postcode,
@@ -82,6 +92,14 @@ final readonly class Party
             'iban' => $this->iban,
             'bic' => $this->bic,
         ];
+
+        foreach (['registration_number' => $this->registrationNumber, 'identifier' => $this->identifier, 'tax_number' => $this->taxNumber] as $key => $value) {
+            if ($value !== null) {
+                $snapshot[$key] = $value;
+            }
+        }
+
+        return $snapshot;
     }
 
     /** @param array<array-key, mixed> $data */
@@ -104,6 +122,9 @@ final readonly class Party
             contactEmail: self::nonEmptyString($data, 'contact_email'),
             iban: self::nonEmptyString($data, 'iban'),
             bic: self::nonEmptyString($data, 'bic'),
+            registrationNumber: self::nonEmptyString($data, 'registration_number'),
+            identifier: self::nonEmptyString($data, 'identifier'),
+            taxNumber: self::nonEmptyString($data, 'tax_number'),
         );
     }
 

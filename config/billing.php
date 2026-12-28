@@ -1679,14 +1679,28 @@ return [
     |
     | Your own details as they appear on invoices — the seller party on an
     | e-invoice (EN 16931 / XRechnung). Fill these in to emit compliant electronic
-    | invoices; the seller is the platform itself, so it is configured once here
-    | rather than stored per invoice.
+    | invoices; the seller is the platform itself, so it is configured once here.
+    |
+    | Each document keeps the seller as it stood when the document was written, so
+    | a change here reaches the documents written afterwards. One that names no
+    | seller, as a document written by an earlier version of the package does,
+    | reads it from here each time: run `billing:invoices:freeze-seller` before you
+    | change these values.
     |
     */
 
     'company' => [
         'name' => env('BILLING_COMPANY_NAME'),
         'vat_id' => env('BILLING_COMPANY_VAT_ID'),
+        // The number the tax office registered the company under (EN 16931 BT-32), stated on the invoice, its PDF and
+        // both e-invoices. A German invoice states the VAT id or this number (§ 14 (4) no. 2 UStG), so a company without
+        // a VAT id sets it. It identifies no seller for BR-CO-26: that takes one of the two numbers below.
+        'tax_number' => env('BILLING_COMPANY_TAX_NUMBER'),
+        // The number the company is registered under, such as in a commercial register (EN 16931 BT-30), and another
+        // number identifying it (BT-29), for a company without a register entry. An e-invoice outside the scope of
+        // VAT, for a late fee for instance, names no VAT id, so set one of the two for it to name the seller.
+        'registration_number' => env('BILLING_COMPANY_REGISTRATION_NUMBER'),
+        'identifier' => env('BILLING_COMPANY_IDENTIFIER'),
         'address' => env('BILLING_COMPANY_ADDRESS'),
         'postcode' => env('BILLING_COMPANY_POSTCODE'),
         'city' => env('BILLING_COMPANY_CITY'),
@@ -1853,22 +1867,24 @@ return [
     |
     | Where the issued PDF of an invoice is kept, when you keep one.
     |
-    | The package stores no PDF. Storage is your decision, with a disk, a
-    | retention policy and a bill behind it. What it can do is serve what you
-    | kept instead of rendering a fresh one — and that difference is the whole
-    | point: everything under a renderer moves over the years an invoice must
-    | stay readable, so a re-render years later resembles the document your
-    | customer holds without being it.
+    | The package keeps no PDF on its own; `KeptInvoicePdf::keep()` keeps one
+    | when you ask. Storage is your decision, with a disk, a retention policy
+    | and a bill behind it. A kept file is served instead of a fresh render —
+    | and that difference is the whole point: everything under a renderer moves
+    | over the years an invoice must stay readable, so a re-render years later
+    | resembles the document your customer holds without being it.
     |
-    | Name the disk your `billing_invoices.pdf_path` values address, and the
-    | download route serves the stored file. Leave it null — the default — and
-    | the route behaves exactly as before: it renders, and no disk is ever
-    | touched.
+    | `pdf_disk` below is the disk `keep()` writes to where the call names no
+    | other, and the disk of an invoice whose `pdf_path` your application wrote
+    | itself. An invoice that names a disk of its own is read there, whatever
+    | this says. Left null — the default — an invoice without its own disk
+    | touches none: it is rendered as before.
     |
-    | A recorded path whose file is gone renders too, rather than 404-ing an
-    | owner out of their own invoice — but it is logged as an error naming the
-    | invoice and the path, because a lost archive file is an incident and the
-    | quiet version of it is the expensive one.
+    | A kept file that is gone, or that no longer matches its checksum, renders
+    | too, rather than 404-ing an owner out of their own invoice — but it is
+    | logged as an error naming the invoice and the path, because a lost or
+    | changed archive file is an incident and the quiet version of it is the
+    | expensive one.
     |
     */
 
@@ -1878,6 +1894,11 @@ return [
         // invoices copy the number its provider already issued.
         'number_prefix' => env('BILLING_INVOICE_NUMBER_PREFIX', 'INV'),
         'pdf_disk' => env('BILLING_INVOICE_PDF_DISK'),
+        // A note on an invoice to a customer, such as the time they have to object to it: a translation key, read in
+        // the language of the document, or the text itself. It is written onto each invoice as it is issued and stays
+        // as it was, and the page, the PDF and both e-invoices state it. A correction and a document to a seller carry
+        // none. Null means no note. Bind `InvoiceNote` to word it per document.
+        'note' => null,
     ],
 
     /*

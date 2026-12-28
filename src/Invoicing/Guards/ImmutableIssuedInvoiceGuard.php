@@ -29,11 +29,13 @@ use RuntimeException;
  * `json_encode` — so a faithful re-persist of unchanged lines would falsely trip. They are compared decoded
  * with a loose inequality instead, which catches a real edit while ignoring that noise.
  *
- * `buyer` is frozen as well, compared the same way, from the moment it names somebody. The recipient's name,
- * address and VAT id are mandatory on the document, and a reverse-charge invoice rests on that VAT id; an
- * issued document is corrected by a document of its own that refers to it, never by rewriting it. A buyer
- * that is still empty may be filled once: a credit note persisted before the invoice it corrects carries no
- * buyer of its own, and takes the invoice's when that arrives.
+ * `seller` and `buyer`, the two parties, are frozen from the moment they name somebody. Their names, addresses
+ * and VAT ids are mandatory on the document, and a reverse-charge invoice rests on the buyer's VAT id; an
+ * issued document is corrected by a document of its own that refers to it, never by rewriting it. A party
+ * that is still empty may be filled once. A buyer is empty on a credit note persisted before the invoice it
+ * corrects, which takes the invoice's when that arrives. A seller is empty on a document written before the
+ * package froze one, or while the application could not name one. A stored seller without a name counts as
+ * empty as well, except on a settlement ({@see InvoiceRecord::namesASeller()}).
  */
 final class ImmutableIssuedInvoiceGuard
 {
@@ -50,7 +52,13 @@ final class ImmutableIssuedInvoiceGuard
         }
 
         foreach (self::FROZEN_JSON as $field) {
-            if ($this->storedJson($invoice, $field) != $invoice->getAttribute($field)) {
+            $stored = $this->storedJson($invoice, $field);
+
+            if ($field === 'seller' && (in_array($stored, [null, []], true) || ! $invoice->namesASeller($stored))) {
+                continue;
+            }
+
+            if ($stored != $invoice->getAttribute($field)) {
                 throw $this->refusal($field);
             }
         }

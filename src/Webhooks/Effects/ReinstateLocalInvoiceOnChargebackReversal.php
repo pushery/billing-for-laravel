@@ -16,6 +16,7 @@ use Pushery\Billing\Invoicing\LocalInvoiceCredit;
 use Pushery\Billing\Marketplace\FanReceiptIssuer;
 use Pushery\Billing\Models\InvoiceRecord;
 use Pushery\Billing\Support\BillingConnection;
+use Pushery\Billing\Support\DocumentLineTexts;
 use Pushery\Billing\ValueObjects\Money;
 use RuntimeException;
 
@@ -98,6 +99,8 @@ final readonly class ReinstateLocalInvoiceOnChargebackReversal implements Dedupe
         $whole = $charge === $invoice->total_minor;
         $split = $whole ? null : CorrectionTax::of($invoice, $charge);
 
+        $locale = $invoice->languageOfItsDocuments();
+
         $reinstatement = InvoiceRecord::resolve();
 
         $reinstatement->fill([
@@ -110,16 +113,19 @@ final readonly class ReinstateLocalInvoiceOnChargebackReversal implements Dedupe
             'subtotal_minor' => $whole ? $invoice->subtotal_minor : $split?->net,
             'tax_minor' => $whole ? $invoice->tax_minor : $split?->tax,
             'currency' => $invoice->currency,
-            'locale' => $invoice->locale,
+            'locale' => $locale,
             'status' => InvoiceStatus::Paid,
             'issued_at' => $issuedAt,
+            // The parties of the invoice charged again. The seller may have moved since, and only where that invoice
+            // names none does this one freeze today's.
+            'seller' => $invoice->seller,
             'buyer' => $invoice->buyer,
             // Carried over as the invoice states them: a caller writes both, and the package originates neither.
             ...$invoice->only(['buyer_reference', 'vat_note']),
             'service_period_start' => $invoice->service_period_start,
             'service_period_end' => $invoice->service_period_end,
             'delivered_on' => FanReceiptIssuer::restatedSupplyDate($invoice),
-            'lines' => $whole ? $invoice->lines : $this->partLine($invoice, $charge, $split),
+            'lines' => $whole ? $invoice->lines : $this->partLine($invoice, $charge, $split, $locale),
         ]);
 
         // The tax position of the supply charged again, copied as a credit note copies it: the document states the same
@@ -133,7 +139,7 @@ final readonly class ReinstateLocalInvoiceOnChargebackReversal implements Dedupe
      *
      * @return list<array<string, mixed>>
      */
-    private function partLine(InvoiceRecord $invoice, int $charge, ?CorrectionTax $split): array
+    private function partLine(InvoiceRecord $invoice, int $charge, ?CorrectionTax $split, string $locale): array
     {
         $supplies = [];
 
@@ -146,7 +152,7 @@ final readonly class ReinstateLocalInvoiceOnChargebackReversal implements Dedupe
         }
 
         return [[
-            'description' => sprintf('%s, part of %s', $supplies === [] ? 'Supply' : implode('; ', $supplies), $invoice->number ?? 'the invoice'),
+            'description' => DocumentLineTexts::forPartChargedAgain($supplies, $invoice->number, $locale),
             'quantity' => 1,
             'unit_price_minor' => $split->net ?? $charge,
             'total_minor' => $charge,
