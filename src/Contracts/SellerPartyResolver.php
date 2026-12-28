@@ -21,6 +21,17 @@ use Pushery\Billing\Models\InvoiceRecord;
  *
  * The default resolves the platform, so a single-seller install renders exactly as before. A marketplace
  * consumer binds a resolver that returns the merchant where the posture calls for it.
+ *
+ * ## When it is asked
+ *
+ * As a document is written, and its answer is frozen onto the document. At that moment the document is not stored
+ * yet and has no id, so a resolver looks the party up by what the document states, such as `owner_type`,
+ * `owner_id` or, on a document of a routed sale, `settled_charge_reference`. A lookup by its key, or through a
+ * relation that needs the key, finds nothing. A resolver that throws, or an answer that is not UTF-8, is reported,
+ * and the document is written without a seller. An answer without a name counts as none: nothing is frozen.
+ *
+ * A document that names no seller asks again on every rendering, and so does `billing:invoices:freeze-seller`,
+ * which writes the answer onto it, or writes nothing and fails where the answer has no name.
  */
 interface SellerPartyResolver
 {

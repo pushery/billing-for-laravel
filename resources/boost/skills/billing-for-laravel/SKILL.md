@@ -153,6 +153,10 @@ the command reference at <https://docs.pushery.com/billing-for-laravel/reference
 | `billing:protection:advance` | Releases or escalates buyer-protection holds whose deadlines have passed |
 | `billing:seller-data:escalate` | Daily, marketplace only: reminds sellers whose record is incomplete, and applies or ends measures |
 
+Every document keeps the seller it is written with. Before the seller changes, such as at a move, run
+`billing:invoices:freeze-seller` once: it writes the seller onto the invoices, corrections and receipts that name none.
+`--before=YYYY-MM-DD` takes only the documents issued before that day, and `--dry-run` only counts.
+
 ## Boundaries
 
 - If the package is missing a capability, file it upstream rather than forking or

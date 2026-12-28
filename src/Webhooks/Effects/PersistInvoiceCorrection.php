@@ -23,9 +23,9 @@ use Pushery\Billing\ValueObjects\InvoiceCorrectionSnapshot;
  * PersistInvoice does for the invoice. The row is linked back to the invoice it corrects — by the local id
  * when that invoice was persisted, and always by the corrected invoice's own number (falling back to the
  * provider's invoice id when the original was never stored locally), which is what an EN 16931 correcting
- * document must reference (BG-3). The buyer is the invoice's frozen buyer — a correction is issued to
- * whoever the invoice was — while the lines and amounts are the correction's own, so a partial correction
- * is faithful.
+ * document must reference (BG-3). The seller and the buyer are the invoice's frozen ones — a correction is
+ * issued by and to whoever the invoice was — while the lines and amounts are the correction's own, so a partial
+ * correction is faithful.
  *
  * The status is Refunded: the neutral marker that this document represents money credited back. The amounts
  * are positive; the correction's nature, not a sign, inverts the accounting direction.
@@ -70,6 +70,18 @@ final readonly class PersistInvoiceCorrection
         // corrected number next, and the provider's invoice id last — never null on a correction.
         $originalNumber = $original?->number;
 
+        $stored = InvoiceRecord::model()::query()
+            ->where('provider', $snapshot->provider)
+            ->where('provider_id', $snapshot->providerId)
+            ->first();
+
+        // The note is written in the language of the invoice it corrects, whatever its owner prefers by now. A stored
+        // one keeps its own, and where the invoice is unknown a new note takes the owner's.
+        $locale = $stored instanceof InvoiceRecord ? $stored->locale : $original?->languageOfItsDocuments();
+
+        // A stored note keeps a seller it names.
+        $named = $stored instanceof InvoiceRecord && $stored->namesASeller($stored->seller) ? $stored->seller : null;
+
         return [
             'owner_type' => $owner->getMorphClass(),
             'owner_id' => $owner->getKey(),
@@ -100,28 +112,30 @@ final readonly class PersistInvoiceCorrection
             // itself reverse charge (VAT category AE, not Z). The frozen original is authoritative when we
             // stored it; otherwise trust the snapshot's own signal from the correction payload.
             'reverse_charge' => $original instanceof InvoiceRecord ? (bool) $original->reverse_charge : $snapshot->reverseCharge,
+            // The correction names the seller of the invoice it corrects, who may have moved since. A stored seller
+            // without a name gives way to that one and stays where the invoice states none, so that nothing stored is
+            // lost. A new note for an invoice that names none freezes today's.
+            'seller' => $named ?? $original->seller ?? $stored?->seller,
             // A correction is issued to the invoice's buyer. Prefer the frozen original (the authoritative
             // §14 UStG buyer); fall back to whatever the snapshot carried when the original is unknown.
-            'buyer' => $this->buyer($snapshot, $original),
+            'buyer' => $this->buyer($snapshot, $original, $stored),
             'lines' => $snapshot->lines,
+            ...($locale === null ? [] : ['locale' => $locale]),
         ];
     }
 
     /**
      * @return array<string, mixed>
      */
-    private function buyer(InvoiceCorrectionSnapshot $snapshot, ?InvoiceRecord $original): array
+    private function buyer(InvoiceCorrectionSnapshot $snapshot, ?InvoiceRecord $original, ?InvoiceRecord $stored): array
     {
         // A credit note stored with a buyer keeps it. It arrived before its invoice and was issued to whoever its own
         // payload named, and an issued document's buyer does not change once it names somebody. Only an empty one
         // takes the invoice's buyer when that arrives.
-        $stored = InvoiceRecord::model()::query()
-            ->where('provider', $snapshot->provider)
-            ->where('provider_id', $snapshot->providerId)
-            ->first()?->buyer;
+        $kept = $stored?->buyer;
 
-        if (is_array($stored) && $stored !== []) {
-            return $stored;
+        if (is_array($kept) && $kept !== []) {
+            return $kept;
         }
 
         $fromOriginal = $original?->buyer;

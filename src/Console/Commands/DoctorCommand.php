@@ -54,6 +54,7 @@ use Pushery\Billing\Drivers\Mollie\Sandbox\SandboxMollie;
 use Pushery\Billing\Drivers\Stripe\StripeMarketplaceWebhookEventMapper;
 use Pushery\Billing\Drivers\Stripe\StripeServiceProvider;
 use Pushery\Billing\Drivers\Stripe\StripeWebhookEventMapper;
+use Pushery\Billing\Dunning\ConfigDunningLadder;
 use Pushery\Billing\Enums\BillingInterval;
 use Pushery\Billing\Enums\BuyerAudience;
 use Pushery\Billing\Enums\CustomerAudience;
@@ -95,6 +96,7 @@ use Pushery\Billing\Tax\TaxCalculatorFactory;
 use Pushery\Billing\Tax\TaxRateMatrix;
 use Pushery\Billing\Tax\UnionMembership;
 use Pushery\Billing\ValueObjects\ContentReference;
+use Pushery\Billing\ValueObjects\DunningLevel;
 use Pushery\Billing\ValueObjects\MeteredComponent;
 use Pushery\Billing\ValueObjects\Money;
 use Stripe\Exception\InvalidRequestException;
@@ -263,6 +265,7 @@ final class DoctorCommand extends Command
         $this->reportAudience($config);
 
         $this->reportXRechnungSellerGaps($config, $einvoice);
+        $this->reportSellerNumberGaps($config, $paymentsOnly, $addons, $works);
 
         $this->reportConsumerContractsNobodyConfirms($config, $withdrawals);
 
@@ -939,16 +942,7 @@ final class DoctorCommand extends Command
             return false;
         }
 
-        $configured = $config->get('billing.addons', []);
-        $topUps = [];
-
-        foreach (array_keys(is_array($configured) ? $configured : []) as $key) {
-            $key = is_string($key) ? $key : (string) $key;
-
-            if (CreditTopUpVolume::creditsMoney($catalog, $works, $key)) {
-                $topUps[] = $key;
-            }
-        }
+        $topUps = $this->addonsThatCreditMoney($config, $catalog, $works);
 
         if ($topUps === []) {
             return false;
@@ -962,6 +956,20 @@ final class DoctorCommand extends Command
         ));
 
         return true;
+    }
+
+    /**
+     * The add-ons of `billing.addons` whose purchase lands on the buyer's balance.
+     *
+     * @return list<string>
+     */
+    private function addonsThatCreditMoney(Repository $config, AddonCatalog $catalog, AddonContentMap $works): array
+    {
+        $configured = $config->get('billing.addons', []);
+        // A key made of digits is an int key of the array, and an add-on all the same.
+        $keys = array_map(strval(...), array_keys(is_array($configured) ? $configured : []));
+
+        return array_values(array_filter($keys, static fn (string $key): bool => CreditTopUpVolume::creditsMoney($catalog, $works, $key)));
     }
 
     /**
@@ -1152,6 +1160,70 @@ final class DoctorCommand extends Command
             $this->components->warn(OutputFormatter::escape(
                 'An XRechnung needs billing.company.'.implode(', billing.company.', $missing).': without them the documents '
                 .'the default EInvoice writes miss the seller contact or the payment instructions the German rules require.'
+            ));
+        }
+    }
+
+    /**
+     * Report a seller that a number is missing for: one it is registered for tax with, or one that identifies it.
+     *
+     * A German invoice states the VAT identifier or the tax number of its seller (§ 14 (4) no. 2 UStG), and EN 16931
+     * asks for one of them on an e-invoice in category S, Z, E or AE. Without a VAT identifier no e-invoice identifies
+     * its seller either, unless the registration number (BT-30) or another identifier (BT-29) is set (BR-CO-26). With
+     * one, only a document outside the scope of VAT is short of it, since such a document names no VAT identifier: a
+     * late fee, default interest, a sale outside the EU and the sale of a multi-purpose voucher are documented that way
+     * (category O).
+     *
+     * An install counts as one that issues invoices where it names its company: the shipped configuration names none,
+     * and payments alone issue no invoice. The package invents no number, so a gap would show only at the recipient.
+     * A warning, not a failure: the documents are issued either way.
+     */
+    private function reportSellerNumberGaps(Repository $config, bool $paymentsOnly, AddonCatalog $catalog, AddonContentMap $works): void
+    {
+        $company = $config->get('billing.company');
+        $company = is_array($company) ? $company : [];
+
+        $has = static fn (string $key): bool => is_string($company[$key] ?? null) && $company[$key] !== '';
+        $issuesInvoices = $has('name') && ! $paymentsOnly;
+
+        if ($issuesInvoices && ! $has('vat_id') && ! $has('tax_number')) {
+            $this->components->warn(OutputFormatter::escape(
+                'billing.company names neither a VAT id nor a tax number. Set billing.company.vat_id or billing.company.tax_number: '
+                .'an invoice states one of the two (§ 14 (4) no. 2 UStG), and an e-invoice asks for one where it charges VAT, '
+                .'is exempt from it or reverses the charge (EN 16931 BR-S-02, BR-Z-02, BR-E-02, BR-AE-02).'
+            ));
+        }
+
+        if ($has('registration_number') || $has('identifier')) {
+            return;
+        }
+
+        if ($issuesInvoices && ! $has('vat_id')) {
+            $this->components->warn(OutputFormatter::escape(
+                'billing.company names no VAT id, so nothing identifies the seller on any e-invoice. Set '
+                .'billing.company.registration_number or billing.company.identifier: a tax number does not count (EN 16931 BR-CO-26).'
+            ));
+
+            return;
+        }
+
+        $afterDays = $config->get('billing.dunning_interest.after_days');
+
+        $causes = array_keys(array_filter([
+            'a late fee' => array_any(new ConfigDunningLadder($config)->levels(), static fn (DunningLevel $level): bool => $level->hasFee()),
+            'default interest' => is_numeric($afterDays) && (int) $afterDays >= 0,
+            // Only where the package computes the tax itself is a sale outside the EU documented outside its scope.
+            'a sale outside the EU' => $config->get('billing.tax') === 'eu_oss',
+            // A voucher that is taxed when it is spent is sold outside the scope of VAT.
+            'the sale of a multi-purpose voucher' => ! VoucherInstrumentType::fromConfigured($config->get(VoucherInstrumentType::CONFIG_KEY))->taxedAtIssue()
+                && $this->addonsThatCreditMoney($config, $catalog, $works) !== [],
+        ]));
+
+        if ($causes !== []) {
+            $this->components->warn(OutputFormatter::escape(
+                'This install can issue e-invoices outside the scope of VAT (for '.implode(', ', $causes).'), which name no '
+                .'VAT id. Set billing.company.registration_number or billing.company.identifier: without one of the two, '
+                .'nothing identifies the seller on them (EN 16931 BR-CO-26).'
             ));
         }
     }

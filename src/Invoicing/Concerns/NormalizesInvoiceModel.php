@@ -12,6 +12,7 @@ use Pushery\Billing\Enums\InvoiceCorrectionKind;
 use Pushery\Billing\Enums\InvoiceStatus;
 use Pushery\Billing\Enums\TaxationBasis;
 use Pushery\Billing\Enums\TaxExemptionReason;
+use Pushery\Billing\Exceptions\EInvoiceWithoutTaxBasis;
 use Pushery\Billing\Exceptions\InvalidInvoiceCorrection;
 use Pushery\Billing\Invoicing\EnInvoiceTaxCategory;
 use Pushery\Billing\Invoicing\Line;
@@ -19,6 +20,7 @@ use Pushery\Billing\Invoicing\MarginDocumentGuard;
 use Pushery\Billing\Invoicing\Party;
 use Pushery\Billing\Models\InvoiceRecord;
 use Pushery\Billing\ValueObjects\EnInvoiceTaxTreatment;
+use Pushery\Billing\ValueObjects\Money;
 
 /**
  * The syntax-agnostic invoice model shared by every EN 16931 writer: the seller and buyer parties, the
@@ -36,16 +38,17 @@ trait NormalizesInvoiceModel
     /**
      * The seller named on this document.
      *
-     * Read from the frozen per-document snapshot when there is one, so a document keeps naming whoever it
-     * named when it was issued even after the config or the merchant changes. A row written before the
-     * snapshot column existed has none and falls back to the resolver — whose default is the platform
-     * company, byte-identical to what these writers produced before the seller was resolvable.
+     * Read from the frozen per-document snapshot when it names a seller, so a document keeps naming whoever it
+     * named when it was issued even after the config or the merchant changes. A row whose snapshot names none
+     * ({@see InvoiceRecord::namesASeller()}), such as one written before the column existed, falls back to the
+     * resolver — whose default is the platform company, byte-identical to what these writers produced before the
+     * seller was resolvable.
      */
     private function seller(InvoiceRecord $invoice): Party
     {
         $snapshot = $invoice->getAttribute('seller');
 
-        if (is_array($snapshot)) {
+        if (is_array($snapshot) && $invoice->namesASeller($snapshot)) {
             return Party::fromArray($snapshot);
         }
 
@@ -124,7 +127,8 @@ trait NormalizesInvoiceModel
      * A stored `vat_note` wins: it is a sentence somebody wrote down on purpose (an OSS reference, a
      * specific clause), and it is frozen with the document.
      *
-     * Otherwise the wording is derived from the frozen `tax_exemption_reason` and the current locale. This
+     * Otherwise the wording is derived from the frozen `tax_exemption_reason`, in the language the document was
+     * written in, or in the current locale where it kept none. This
      * is the half that was missing, and its absence was expensive: nothing wrote `vat_note`, so BT-120 fell
      * straight through to the category's generic English fallback — `Tax exempt` on a small-business
      * settlement, naming no statute at all, on a document the platform raises in the creator's name and on a
@@ -151,11 +155,18 @@ trait NormalizesInvoiceModel
             return $note;
         }
 
+        // The same key the printed page reads, so the two halves cannot say different things.
+        if (EnInvoiceTaxCategory::isMultiPurposeVoucherSale($invoice)) {
+            $note = Lang::get('billing::invoice.multi_purpose_voucher_note', [], $invoice->locale);
+
+            return is_string($note) ? $note : null;
+        }
+
         // Where the profile supplies no wording, null lets the category's own description stand in, which at
         // least names the scheme. The same key the PDF half prints, so the two halves cannot say different things.
         if ($invoice->taxation_basis instanceof TaxationBasis && $invoice->taxation_basis->taxesMarginOnly()) {
             $key = Container::getInstance()->make(MarginDocumentGuard::class)->wordingKey($invoice->taxation_basis);
-            $wording = $key === null ? null : Lang::get($key);
+            $wording = $key === null ? null : Lang::get($key, [], $invoice->locale);
 
             return is_string($wording) ? $wording : null;
         }
@@ -171,11 +182,11 @@ trait NormalizesInvoiceModel
         // variable, these two were invisible to it — and a guard blind to a key it should see would also be
         // blind to one that had genuinely died. It said so, correctly, the first time this was written.
         $note = match ($reason) {
-            TaxExemptionReason::ReverseCharge => Lang::get('billing::invoice.reverse_charge_note'),
-            TaxExemptionReason::DomesticSmallBusiness => Lang::get('billing::invoice.small_business_note'),
-            TaxExemptionReason::UnionSmallBusinessScheme => Lang::get('billing::invoice.union_small_business_note'),
-            TaxExemptionReason::NotConsideration => Lang::get('billing::invoice.not_consideration_note'),
-            TaxExemptionReason::SupplyToADeemedSupplier => Lang::get('billing::invoice.supply_to_a_deemed_supplier_note'),
+            TaxExemptionReason::ReverseCharge => Lang::get('billing::invoice.reverse_charge_note', [], $invoice->locale),
+            TaxExemptionReason::DomesticSmallBusiness => Lang::get('billing::invoice.small_business_note', [], $invoice->locale),
+            TaxExemptionReason::UnionSmallBusinessScheme => Lang::get('billing::invoice.union_small_business_note', [], $invoice->locale),
+            TaxExemptionReason::NotConsideration => Lang::get('billing::invoice.not_consideration_note', [], $invoice->locale),
+            TaxExemptionReason::SupplyToADeemedSupplier => Lang::get('billing::invoice.supply_to_a_deemed_supplier_note', [], $invoice->locale),
             default => null,
         };
 
@@ -193,17 +204,17 @@ trait NormalizesInvoiceModel
     {
         $reverseCharge = (bool) $invoice->reverse_charge;
         $lines = $this->lines($invoice);
+        $this->assertTaxBasis($invoice, $lines);
         $bands = $this->chargedTaxIn($this->taxBandsFor($lines, $invoice), $invoice);
 
         // Derive the document net + tax from the lines so BT-110 equals the sum of the per-band tax
-        // (BR-CO-14) and the totals stay internally consistent (BR-CO-13/15). A lineless invoice cannot
-        // carry a breakdown, so it falls back to the stored figures.
-        $net = $lines === [] ? ($invoice->subtotal_minor ?? $invoice->total_minor) : $this->sum($lines, fn (Line $line): int => $line->netMinor);
+        // (BR-CO-14) and the totals stay internally consistent (BR-CO-13/15).
+        $net = $this->sum($lines, fn (Line $line): int => $line->netMinor);
 
         // A reverse charge shifts the VAT to the buyer: the seller charges zero. The document tax and every
         // AE band's tax must be zero (BR-AE-*), or the AE category would carry VAT and the payable would
         // overstate the net — so force zero here rather than trust a line's notional rate.
-        $tax = $reverseCharge ? 0 : ($lines === [] ? ($invoice->tax_minor ?? 0) : $this->sum($bands, fn (array $band): int => $band['tax']));
+        $tax = $reverseCharge ? 0 : $this->sum($bands, fn (array $band): int => $band['tax']);
 
         return new EnInvoiceTaxTreatment(
             invoice: $invoice,
@@ -216,7 +227,39 @@ trait NormalizesInvoiceModel
             // BT-120: the exemption reason text, derived from the invoice's vat_note column (a reverse
             // charge with no stored note falls back to the standard wording), never a hardcoded literal.
             exemptionReason: $this->vatNote($invoice),
+            // Asked of the category authority at a rate of zero: `O` admits no second category (BR-O-11), so this
+            // answers for the whole document.
+            outsideScope: EnInvoiceTaxCategory::forDocument($invoice, 0.0)->isOutsideScope(),
         );
+    }
+
+    /**
+     * Refuse a document an e-invoice cannot state the tax basis of.
+     *
+     * An e-invoice carries at least one line (BR-16), and none is made up for a document stored without one. A line
+     * that states what was paid and no net amount says nothing about how much of it is tax. The sale of a multi-purpose
+     * voucher charges none, so there what was paid is the net.
+     *
+     * @param  list<Line>  $lines
+     *
+     * @throws EInvoiceWithoutTaxBasis
+     */
+    private function assertTaxBasis(InvoiceRecord $invoice, array $lines): void
+    {
+        $number = $invoice->number ?? (string) $invoice->id;
+
+        if ($lines === []) {
+            throw EInvoiceWithoutTaxBasis::forDocumentWithoutLines($number);
+        }
+
+        if (EnInvoiceTaxCategory::isMultiPurposeVoucherSale($invoice)
+            || ! array_any($lines, static fn (Line $line): bool => $line->netUnstated)) {
+            return;
+        }
+
+        throw $invoice->tax_minor === null
+            ? EInvoiceWithoutTaxBasis::forDocument($number)
+            : EInvoiceWithoutTaxBasis::forLinesWithoutNet($number);
     }
 
     /**
@@ -304,6 +347,68 @@ trait NormalizesInvoiceModel
     }
 
     /**
+     * A line's quantity (BT-129) and net unit price (BT-146) as both syntaxes write them.
+     *
+     * EN 16931 allows no negative price (BR-27), and a discount, a voucher or a credit is stored as a price below zero.
+     * Such a line turns both signs: the price is written positive and the quantity carries the sign. Quantity times
+     * price stays what it was, so the line amount and every total stand. The quantity is turned as text, so a fraction
+     * keeps its digits.
+     *
+     * A stored price is whole minor units, so an amount shared out over several pieces can have none that makes it:
+     * 10.00 for three pieces is stored as 3.33 a piece, which makes 9.99. Such a price is derived here as the amount
+     * divided by the quantity, so that the product rounded to the currency is the amount again. It takes two decimals,
+     * or those of the currency where it has more, plus one for every digit of the whole quantity, and at most ten.
+     * Trailing zeros are dropped down to the decimals of the currency. The stored line stays as it was issued.
+     *
+     * @return array{quantity: string, price: string}
+     */
+    private function quantityAndPrice(Line $line, string $currency): array
+    {
+        $quantity = $line->quantity;
+        $priceMinor = $line->unitPriceMinor;
+
+        if ($priceMinor < 0) {
+            $quantity = $this->negated($quantity);
+            $priceMinor = -$priceMinor;
+        }
+
+        $price = Money::of($priceMinor, $currency)->toDecimal();
+        $decimals = Money::exponentFor($currency);
+        $amount = Money::of($line->netMinor, $currency)->toDecimal();
+
+        // Nothing is derived for a quantity of zero, which divides nothing, or for one PHP writes with an exponent,
+        // which bcmath does not read.
+        if (! is_numeric($quantity) || str_contains($quantity, 'E') || bccomp($quantity, '0', 20) === 0
+            || bccomp(bcround(bcmul($quantity, $price, 20), $decimals), $amount, $decimals) === 0) {
+            return ['quantity' => $quantity, 'price' => $price];
+        }
+
+        [$wholeQuantity] = explode('.', ltrim($quantity, '-'));
+        $places = min(10, max(2, $decimals) + strlen($wholeQuantity));
+        $exact = bcround(bcdiv($amount, $quantity, $places + 1), $places);
+
+        // The price stays at or above zero, so where amount and quantity differ in sign the quantity takes the other one.
+        if (bccomp($exact, '0', $places) < 0) {
+            $quantity = $this->negated($quantity);
+        }
+
+        [$whole, $fraction] = array_pad(explode('.', ltrim($exact, '-'), 2), 2, '');
+        $fraction = str_pad(rtrim($fraction, '0'), $decimals, '0');
+
+        return ['quantity' => $quantity, 'price' => $fraction === '' ? $whole : "{$whole}.{$fraction}"];
+    }
+
+    /** A quantity with the other sign, turned as text. */
+    private function negated(string $quantity): string
+    {
+        return match (true) {
+            str_starts_with($quantity, '-') => substr($quantity, 1),
+            $quantity === '0' => '0',
+            default => '-'.$quantity,
+        };
+    }
+
+    /**
      * The per-rate tax bands to render, reverse-charge aware. A normal supply groups line net by rate; a
      * reverse charge is a single AE @ 0% band over the whole taxable base — lines at distinct notional rates
      * must not emit multiple zero-rated category groups, which is a non-conformant EN 16931 breakdown.
@@ -382,19 +487,20 @@ trait NormalizesInvoiceModel
      * One band over the whole taxable base at a single rate.
      *
      * The tax is the difference from the invoice's own total elsewhere; here it is the rate applied to the
-     * base, which is what a breakdown states. An empty base emits no band at all — a zero-value band is not
-     * a statement EN 16931 has a shape for.
+     * base, which is what a breakdown states. A base of zero is stated like any other: every invoice carries at
+     * least one breakdown (BR-CO-18), and a discount over the whole price leaves a base of zero. Without a line
+     * there is no base and no band, which is the document whose every line was collected for another party.
      *
      * @param  list<Line>  $lines
      * @return list<array{rate: float, taxable: int, tax: int}>
      */
     private function singleBand(array $lines, float $rate): array
     {
-        $taxable = $this->sum($lines, fn (Line $line): int => $line->netMinor);
-
-        if ($taxable === 0) {
+        if ($lines === []) {
             return [];
         }
+
+        $taxable = $this->sum($lines, fn (Line $line): int => $line->netMinor);
 
         return [['rate' => $rate, 'taxable' => $taxable, 'tax' => (int) round($taxable * $rate / 100)]];
     }
@@ -465,8 +571,21 @@ trait NormalizesInvoiceModel
     private function selfBillingNote(InvoiceRecord $invoice): ?string
     {
         return $this->typeCode($invoice) === '389'
-            ? (string) Lang::get('billing::invoice.self_billed_note')
+            ? (string) Lang::get('billing::invoice.self_billed_note', [], $invoice->locale)
             : null;
+    }
+
+    /**
+     * The text of the document's note (BT-22), or null where it has none.
+     *
+     * Both syntaxes write at most one note, so where a document has two statements to make they share it: what the
+     * self-billing arrangement requires first, then the application's note after a blank line.
+     */
+    private function documentNote(InvoiceRecord $invoice): ?string
+    {
+        $notes = array_filter([$this->selfBillingNote($invoice), $invoice->note], static fn (?string $note): bool => ($note ?? '') !== '');
+
+        return $notes === [] ? null : implode("\n\n", $notes);
     }
 
     /**

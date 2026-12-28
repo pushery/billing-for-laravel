@@ -28,6 +28,8 @@ use Pushery\Billing\Invoicing\Party;
 use Pushery\Billing\Models\InvoiceRecord;
 use Pushery\Billing\Models\MerchantCharge;
 use Pushery\Billing\Preflight\CheckpointRegistry;
+use Pushery\Billing\Support\DocumentLineTexts;
+use Pushery\Billing\Support\LineDescriptions;
 use Pushery\Billing\Tax\FreezeExchangeRateOnDocument;
 use Pushery\Billing\Tax\UnionMembership;
 use Pushery\Billing\ValueObjects\InboundTaxTreatment;
@@ -319,6 +321,7 @@ final readonly class SelfBillingEngine
         // transaction, the same basis every downstream aggregate uses.
         $fanTaxMinor = (int) round($transactionNet->minorUnits * $supplyRateBps / 10_000);
         $fanGrossMinor = $transactionNet->minorUnits + $fanTaxMinor;
+        $locale = LineDescriptions::languageFor($creator);
 
         $record = InvoiceRecord::model()::query()->create([
             'owner_type' => $creator->getMorphClass(),
@@ -327,6 +330,8 @@ final readonly class SelfBillingEngine
             'currency' => $transactionNet->currency,
             'status' => InvoiceStatus::Open,
             'issued_at' => $supplyDate,
+            // The language of the line below, stated so that the two cannot differ.
+            'locale' => $locale,
             'subtotal_minor' => $net->minorUnits,
             'tax_minor' => $treatment->taxAmount->minorUnits,
             'total_minor' => $treatment->payoutAmount->minorUnits,
@@ -403,7 +408,7 @@ final readonly class SelfBillingEngine
             'seller' => $this->sellerParty($creator, $registration),
             'buyer' => $this->platformParty(),
             'lines' => [[
-                'description' => 'Platform settlement',
+                'description' => DocumentLineTexts::forSettlement($locale),
                 'quantity' => 1,
                 'unit' => 'C62',
                 'unit_price_minor' => $net->minorUnits,
@@ -481,6 +486,8 @@ final readonly class SelfBillingEngine
             : DocumentSeries::SettlementNote;
 
         $net = $treatment->payoutAmount->minus($treatment->taxAmount);
+        // The one the canceled settlement is written in, so the two and the cancellation read alike.
+        $locale = $original->languageOfItsDocuments();
 
         $record = InvoiceRecord::model()::query()->create([
             'owner_type' => $creator->getMorphClass(),
@@ -489,6 +496,7 @@ final readonly class SelfBillingEngine
             'currency' => $original->currency,
             'status' => InvoiceStatus::Open,
             'issued_at' => $reissuedOn,
+            'locale' => $locale,
             'delivered_on' => $supplyDate,
             // Which settlement this one stands in for. It also keeps this document from claiming the charge a
             // second time: the canceled settlement holds that claim for good.
@@ -517,7 +525,7 @@ final readonly class SelfBillingEngine
             'seller' => $this->merchantParty->partyFor($creator)->toArray(),
             'buyer' => $this->platformParty(),
             'lines' => [[
-                'description' => 'Platform settlement',
+                'description' => DocumentLineTexts::forSettlement($locale),
                 'quantity' => 1,
                 'unit' => 'C62',
                 'unit_price_minor' => $net->minorUnits,

@@ -37,9 +37,12 @@ use Symfony\Component\Console\Formatter\OutputFormatter;
  *
  * ## It does not charge anything
  *
- * It returns the credit the abandoned attempt spent and puts the cycle in the state an ordinary refusal
- * leaves it in. The next scheduled run reopens it, reprices it and collects it — through the same order, so
- * the charge carries the idempotency key the abandoned attempt used rather than a fresh one.
+ * It returns the credit the abandoned attempt spent and puts the order in the state an ordinary refusal
+ * leaves it in. For a cycle, the next scheduled run reopens it, reprices it and collects it — through the same
+ * order, so the charge carries the idempotency key the abandoned attempt used rather than a fresh one. A direct
+ * debit is announced first and drawn on the day its notice allows. A charge of its own, such as a late fee or a
+ * charge on the mandate, is open again. A run draws it on the day an unused notice of its debit allows, and
+ * otherwise it waits for the owner's next paid cycle.
  */
 #[AsCommand(name: 'billing:release-claim')]
 final class ReleaseAbandonedClaimCommand extends Command
@@ -97,7 +100,12 @@ final class ReleaseAbandonedClaimCommand extends Command
             return self::FAILURE;
         }
 
-        $this->components->info(OutputFormatter::escape("Released the claim on order {$order->id}. Nothing was charged: the next scheduled run reprices this cycle and collects it under the same order."));
+        // The engine wrote the status on its own copy of the row. Open is a charge of its own, failed is a cycle.
+        $next = $order->refresh()->status === OrderStatus::Open
+            ? 'the charge is open again. A run draws it on the day an unused notice of its debit allows, and otherwise it waits for the owner\'s next paid cycle.'
+            : 'the next scheduled run reprices this cycle and collects it under the same order. A direct debit is announced first and drawn on the day its notice allows.';
+
+        $this->components->info(OutputFormatter::escape("Released the claim on order {$order->id}. Nothing was charged: {$next}"));
 
         return self::SUCCESS;
     }
@@ -122,7 +130,7 @@ final class ReleaseAbandonedClaimCommand extends Command
                 .'finished and a failed one is already back on the billing path.';
         }
 
-        return "Order {$order->id} was claimed ".($order->created_at?->diffForHumans() ?? 'recently')
+        return "Order {$order->id} was claimed ".($order->updated_at?->diffForHumans() ?? 'recently')
             .', which is inside the '.Order::ABANDONED_CLAIM_HOURS.'-hour window where a charge is probably '
             .'still in flight. Releasing it now would race a live attempt and bill the cycle twice.';
     }

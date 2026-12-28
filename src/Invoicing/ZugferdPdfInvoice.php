@@ -43,9 +43,15 @@ class ZugferdPdfInvoice
             throw MissingPdfEmbedder::install();
         }
 
-        return new ZugferdDocumentPdfMerger($this->cii->render($invoice), $sourcePdf)
-            ->generateDocument()
-            ->downloadString();
+        $merger = new ZugferdDocumentPdfMerger($this->cii->render($invoice), $sourcePdf);
+
+        // The XML carries the whole invoice, so it is an alternative representation of the page, which is what
+        // Factur-X asks a German document to name it. The library names it `Data` unless told otherwise.
+        if ($this->canDeclareAlternative($merger)) {
+            $merger->setAttachmentRelationshipTypeToAlternative();
+        }
+
+        return $merger->generateDocument()->downloadString();
     }
 
     /**
@@ -65,6 +71,12 @@ class ZugferdPdfInvoice
     public function hybrid(InvoiceRecord $invoice): string
     {
         return $this->embed($invoice, $this->documents->pdf($invoice));
+    }
+
+    /** Whether the installed embedder can name the attachment an alternative — a seam so an older version is testable. */
+    protected function canDeclareAlternative(object $merger): bool
+    {
+        return method_exists($merger, 'setAttachmentRelationshipTypeToAlternative');
     }
 
     /** Whether the optional horstoeko/zugferd PDF/A-3 embedder is installed — a seam so the absent path is testable. */

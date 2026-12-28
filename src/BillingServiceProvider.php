@@ -52,6 +52,7 @@ use Pushery\Billing\Console\Commands\EscalateSellerDataCommand;
 use Pushery\Billing\Console\Commands\ExpireDelinquentSubscriptionsCommand;
 use Pushery\Billing\Console\Commands\ExportOwnerCommand;
 use Pushery\Billing\Console\Commands\FlushUsageCommand;
+use Pushery\Billing\Console\Commands\FreezeInvoiceSellerCommand;
 use Pushery\Billing\Console\Commands\FreezeRecapitulativeStatementRatesCommand;
 use Pushery\Billing\Console\Commands\FreezeReportingRatesCommand;
 use Pushery\Billing\Console\Commands\GrantTierCommand;
@@ -143,8 +144,10 @@ use Pushery\Billing\Contracts\EndsNowOnTheOwnersRequest;
 use Pushery\Billing\Contracts\ExchangeRateSource;
 use Pushery\Billing\Contracts\FeatureBullets;
 use Pushery\Billing\Contracts\GoLiveChecklist;
+use Pushery\Billing\Contracts\GuardsInvoices;
 use Pushery\Billing\Contracts\IdentifiesBusinessBuyers;
 use Pushery\Billing\Contracts\InternalBalance;
+use Pushery\Billing\Contracts\InvoiceNote;
 use Pushery\Billing\Contracts\Invoices;
 use Pushery\Billing\Contracts\IpCountryResolver;
 use Pushery\Billing\Contracts\LateFees;
@@ -245,6 +248,7 @@ use Pushery\Billing\Http\Middleware\AccountContentSecurityPolicy;
 use Pushery\Billing\Http\Middleware\EnforceDunning;
 use Pushery\Billing\Http\Middleware\EnforceQuota;
 use Pushery\Billing\Http\Middleware\EnforceSuspension;
+use Pushery\Billing\Invoicing\AcceptsEveryInvoice;
 use Pushery\Billing\Invoicing\ConfigDatevAccountResolver;
 use Pushery\Billing\Invoicing\NullBuyerPartyResolver;
 use Pushery\Billing\Invoicing\UnavailablePdfRenderer;
@@ -327,12 +331,14 @@ use Pushery\Billing\Support\BalanceRoutedPausingSubscriptionActions;
 use Pushery\Billing\Support\BalanceRoutedSubscriptionActions;
 use Pushery\Billing\Support\BillingConfigValidator;
 use Pushery\Billing\Support\BillingManager;
+use Pushery\Billing\Support\ConfigInvoiceNote;
 use Pushery\Billing\Support\ConfigOrderButtonText;
 use Pushery\Billing\Support\CustodyGuard;
 use Pushery\Billing\Support\CyclePaymentReconciler;
 use Pushery\Billing\Support\DeclaredBusinessBuyers;
 use Pushery\Billing\Support\GoLivePreflightGuard;
 use Pushery\Billing\Support\LanguageFallbackLoader;
+use Pushery\Billing\Support\LineDescriptions;
 use Pushery\Billing\Support\LocalSubscriptionPayments;
 use Pushery\Billing\Support\LocalSubscriptionStateReader;
 use Pushery\Billing\Support\MarketplaceSupportGuard;
@@ -444,6 +450,9 @@ final class BillingServiceProvider extends ServiceProvider
         // entry there a checkout carries no text, so an installation that sets nothing opens the session it did before.
         $this->app->bind(OrderButtonText::class, ConfigOrderButtonText::class);
 
+        // The note on an invoice, read from billing.invoices.note. With nothing there a document carries none.
+        $this->app->bind(InvoiceNote::class, ConfigInvoiceNote::class);
+
         // Resolves a DATEV business transaction to its account from the configured chart. The default reads
         // the single-seller revenue account, so the export is byte-identical until a chart is selected.
         $this->app->bind(DatevAccountResolver::class, ConfigDatevAccountResolver::class);
@@ -457,6 +466,10 @@ final class BillingServiceProvider extends ServiceProvider
         // asked to — a driver that rates remotely keeps doing so, and a local engine binds or names a
         // resolver that rates from the package's own counters.
         $this->app->bind(CycleAmountResolver::class, PlanCycleAmountResolver::class);
+
+        // Names the lines the local engine writes in the language of their document. Bound, because the classes that
+        // take it optionally would otherwise be built without it and keep writing keys.
+        $this->app->bind(LineDescriptions::class);
 
         // The resolver that rates a metered line from the package's own counters, with the declared price changes, so a
         // change of a meter's price holds from the day its announcement named. Bound by name, because the container
@@ -492,6 +505,9 @@ final class BillingServiceProvider extends ServiceProvider
         // application's data, so the default knows nobody and answers null; the VAT ID and country a register
         // confirmed reach the document from the tax facts either way.
         $this->app->bind(BuyerPartyResolver::class, NullBuyerPartyResolver::class);
+
+        // Refuses an invoice the local engine raises, before it stands. The default refuses none.
+        $this->app->bind(GuardsInvoices::class, AcceptsEveryInvoice::class);
 
         // What the platform keeps of a routed sale. Behind a contract because a commission is a commercial
         // arrangement and arrangements differ per merchant; the shipped answer is the configured one, which
@@ -1414,6 +1430,7 @@ final class BillingServiceProvider extends ServiceProvider
                 ImportExchangeRateFileCommand::class,
                 FreezeReportingRatesCommand::class,
                 FreezeRecapitulativeStatementRatesCommand::class,
+                FreezeInvoiceSellerCommand::class,
                 ReconcileTaxStatusCommand::class,
                 ProbeRatesCommand::class,
                 CheckTaxRatesCommand::class,

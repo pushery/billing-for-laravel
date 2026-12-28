@@ -15,7 +15,8 @@ use Pushery\Billing\Models\Concerns\StoresMomentsWithTheirOffset;
  *
  * A notice for a subscription is `recurring`: it announces the amount for its first debit and for each later due
  * date of that subscription, so a subscription whose amount stays the same is announced once. A notice that names
- * an order covers that charge alone.
+ * an order covers one debit of that order's charge: `drawn_at` is when that debit was claimed, or, on a notice from
+ * before the column existed whose day had passed by then, that day. A further debit of the order is announced again.
  *
  * @property int $id
  * @property string $owner_type
@@ -29,6 +30,7 @@ use Pushery\Billing\Models\Concerns\StoresMomentsWithTheirOffset;
  * @property Carbon $debit_on
  * @property bool $recurring
  * @property Carbon $announced_at
+ * @property ?Carbon $drawn_at
  */
 class DirectDebitNotice extends Model
 {
@@ -42,7 +44,7 @@ class DirectDebitNotice extends Model
     /** @var list<string> */
     protected $fillable = [
         'owner_type', 'owner_id', 'provider', 'mandate_reference', 'subscription_id', 'order_id',
-        'amount_minor', 'currency', 'debit_on', 'recurring', 'announced_at',
+        'amount_minor', 'currency', 'debit_on', 'recurring', 'announced_at', 'drawn_at',
     ];
 
     /** @var array<string,string> */
@@ -51,5 +53,6 @@ class DirectDebitNotice extends Model
         'debit_on' => 'date',
         'recurring' => 'boolean',
         'announced_at' => UtcDateTime::class,
+        'drawn_at' => UtcDateTime::class,
     ];
 }

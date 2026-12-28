@@ -14,14 +14,15 @@ use Throwable;
 /**
  * The files a retained record keeps on a disk, removed after the record when its window has run out.
  *
- * Three tables hold rows whose document also lives as a file: an invoice's kept PDF under `pdf_path` on the disk
- * `billing.invoices.pdf_disk`, and a produced tax return, recapitulative statement or seller-reporting file under
- * `written_to`, which names its disk and path as `disk:path`. The file carries the same personal data as the row,
- * so deleting the row alone ends the record and leaves the document on the disk with no end.
+ * Three tables hold rows whose document also lives as a file: an invoice's kept PDF under `pdf_path`, on the disk its
+ * `pdf_disk` names or else `billing.invoices.pdf_disk`, and a produced tax return, recapitulative statement or
+ * seller-reporting file under `written_to`, which names its disk and path as `disk:path`. The file carries the same
+ * personal data as the row, so deleting the row alone ends the record and leaves the document on the disk with no end.
  *
  * A file goes after its row, never before, so a row a hold keeps between selection and deletion still finds its
  * file. And it goes only when no remaining row names it: a return produced again for the same period writes to the
  * same path, so an older row and a newer one can name one file, and the older row's window is not the newer one's.
+ * A file is a disk and a path together: one path on two disks is two files.
  *
  * A file that is already gone is counted, not an error. A file the disk does not remove is logged with its disk and
  * path, counted as failed, and kept in `billing_stranded_files`: its row is gone, and that list is what the next run
@@ -147,7 +148,7 @@ final class StoredDocumentFiles
     }
 
     /**
-     * The ids of the selected rows that name a file, and the files they name, keyed by the stored value.
+     * The ids of the selected rows that name a file, and the files they name, keyed by disk and path.
      *
      * @return array{list<mixed>, array<string, array{string, string}>}
      */
@@ -162,36 +163,40 @@ final class StoredDocumentFiles
         $ids = [];
         $files = [];
 
-        foreach ($rows->whereNotNull($column)->get(['id', $column]) as $row) {
+        $columns = $table === 'billing_invoices' ? ['id', $column, 'pdf_disk'] : ['id', $column];
+
+        foreach ($rows->whereNotNull($column)->get($columns) as $row) {
             $value = $row->{$column} ?? null;
-            $located = is_string($value) ? $this->locate($table, $value) : null;
+            $ownDisk = $row->pdf_disk ?? null;
+            $located = is_string($value) ? $this->locate($table, $value, is_string($ownDisk) ? $ownDisk : null) : null;
 
             if ($located === null) {
                 continue;
             }
 
             $ids[] = $row->id;
-            $files[$value] = $located;
+            // Two invoices can name one path on two disks, which are two files.
+            $files[$located[0]."\0".$located[1]] = $located;
         }
 
         return [$ids, $files];
     }
 
     /**
-     * Where a stored value points: the configured PDF disk for an invoice, the disk the value itself names otherwise.
+     * Where a stored value points: the disk of the invoice for its PDF, the disk the value itself names otherwise.
      *
      * @return array{string, string}|null
      */
-    private function locate(string $table, string $value): ?array
+    private function locate(string $table, string $value, ?string $ownDisk): ?array
     {
         if (trim($value) === '') {
             return null;
         }
 
         if ($table === 'billing_invoices') {
-            $disk = $this->config->get('billing.invoices.pdf_disk');
+            $disk = $this->invoiceDisk($ownDisk);
 
-            return is_string($disk) && trim($disk) !== '' ? [$disk, $value] : null;
+            return $disk === null ? null : [$disk, $value];
         }
 
         $separator = strpos($value, ':');
@@ -203,11 +208,23 @@ final class StoredDocumentFiles
         return [substr($value, 0, $separator), substr($value, $separator + 1)];
     }
 
+    /** The disk of an invoice's PDF: the one the row names, or the configured one where it names none. */
+    private function invoiceDisk(?string $ownDisk): ?string
+    {
+        if ($ownDisk !== null && trim($ownDisk) !== '') {
+            return $ownDisk;
+        }
+
+        $disk = $this->config->get('billing.invoices.pdf_disk');
+
+        return is_string($disk) && trim($disk) !== '' ? $disk : null;
+    }
+
     /**
      * The files no row outside the selection names.
      *
      * @param  list<mixed>  $ids
-     * @param  array<string, array{string, string}>  $files  stored value => [disk, path]
+     * @param  array<string, array{string, string}>  $files  disk and path => [disk, path]
      * @return list<array{string, string}>
      */
     private function unshared(string $table, array $ids, array $files): array
@@ -220,11 +237,9 @@ final class StoredDocumentFiles
 
         $unshared = [];
 
-        foreach ($files as $value => $file) {
-            $named = BillingConnection::connection()->table($table)->where($column, $value)->whereNotIn('id', $ids)->exists();
-
-            if (! $named) {
-                $unshared[] = $file;
+        foreach ($files as [$disk, $path]) {
+            if (! $this->namedIn($table, $column, $disk, $path, $ids)) {
+                $unshared[] = [$disk, $path];
             }
         }
 
@@ -280,18 +295,34 @@ final class StoredDocumentFiles
     }
 
     /**
-     * Whether a row of one of the three tables names the file on its disk: an invoice by its path on the PDF disk,
-     * an export by `disk:path`.
+     * Whether a row of one of the three tables names the file on its disk: an invoice by its path on its own disk or
+     * the configured one, an export by `disk:path`.
      */
     private function namedByARow(string $diskName, string $path): bool
     {
-        $onThePdfDisk = $this->config->get('billing.invoices.pdf_disk') === $diskName;
-
         return array_any(
             self::COLUMNS,
-            static fn (string $column, string $table): bool => $table === 'billing_invoices'
-                ? $onThePdfDisk && BillingConnection::connection()->table($table)->where($column, $path)->exists()
-                : BillingConnection::connection()->table($table)->where($column, $diskName.':'.$path)->exists(),
+            fn (string $column, string $table): bool => $this->namedIn($table, $column, $diskName, $path),
         );
+    }
+
+    /**
+     * Whether a row of one table outside the given ids names the file.
+     *
+     * @param  list<mixed>  $except
+     */
+    private function namedIn(string $table, string $column, string $diskName, string $path, array $except = []): bool
+    {
+        $rows = BillingConnection::connection()->table($table)->whereNotIn('id', $except);
+
+        if ($table !== 'billing_invoices') {
+            return $rows->where($column, $diskName.':'.$path)->exists();
+        }
+
+        return $rows->where($column, $path)->get(['pdf_disk'])->contains(function (object $row) use ($diskName): bool {
+            $ownDisk = $row->pdf_disk ?? null;
+
+            return $this->invoiceDisk(is_string($ownDisk) ? $ownDisk : null) === $diskName;
+        });
     }
 }

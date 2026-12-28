@@ -131,11 +131,13 @@ final readonly class RestOfPeriod
      * cheaper is never credited at the full price, and two changes never give back more than was paid. It is shared
      * among the payments by what each holds, and each share names the invoice of its payment as its source, where one
      * was raised: the correction it eventually needs belongs to that invoice.
+     *
+     * `$description` is the text of a charge, and `$planKey` the key of the tier it is for, kept on its line.
      */
-    public function square(Model $owner, Subscription $subscription, Money $difference, string $description, CarbonInterface $at): void
+    public function square(Model $owner, Subscription $subscription, Money $difference, string $description, CarbonInterface $at, ?string $planKey = null): void
     {
         if ($difference->isPositive()) {
-            $this->engine->chargeTheRestOfThePeriod($subscription, $difference, $description, $at);
+            $this->engine->chargeTheRestOfThePeriod($subscription, $difference, $description, $at, $planKey);
 
             return;
         }

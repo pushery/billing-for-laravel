@@ -7,7 +7,6 @@ namespace Pushery\Billing\Dunning;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Illuminate\Contracts\Config\Repository;
-use Illuminate\Contracts\Translation\HasLocalePreference;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\Lang;
@@ -19,6 +18,7 @@ use Pushery\Billing\Enums\OrderStatus;
 use Pushery\Billing\Models\Order;
 use Pushery\Billing\Models\OrderItem;
 use Pushery\Billing\Support\BillingConnection;
+use Pushery\Billing\Support\LineDescriptions;
 use Pushery\Billing\Support\LocalizedMoney;
 use Pushery\Billing\Support\LocalizedNumber;
 use Pushery\Billing\ValueObjects\Money;
@@ -153,26 +153,14 @@ final readonly class DefaultInterest
     }
 
     /**
-     * The line of the interest order. Where the owner names a language, it is written in that language, with the
-     * amount, the days and the surcharge as a reader of that language writes them, so it reads like the rest of the
-     * invoice it lands on. Where the owner names none, it keeps the English form it has always had.
+     * The line of the interest order, written in the language of its document, with the amount, the days and the
+     * surcharge as a reader of that language writes them, so it reads like the rest of the invoice it lands on.
      */
     private function describe(Model $owner, Money $amount, CarbonImmutable $first, CarbonImmutable $last, float $surcharge): string
     {
         $points = rtrim(rtrim(number_format($surcharge, 2, '.', ''), '0'), '.');
-        $locale = $this->languageOf($owner);
-
-        if ($locale === null) {
-            return sprintf(
-                'Interest on the late payment of %s for the days from %s to %s, at %s percentage points above the base rate',
-                $amount->format(),
-                $first->toDateString(),
-                $last->toDateString(),
-                $points,
-            );
-        }
-
         $decimals = str_contains($points, '.') ? strlen($points) - strpos($points, '.') - 1 : 0;
+        $locale = LineDescriptions::languageFor($owner);
 
         return (string) Lang::get('billing::invoice.late_interest', [
             'amount' => LocalizedMoney::format($amount, $locale),
@@ -182,24 +170,12 @@ final readonly class DefaultInterest
         ], $locale);
     }
 
-    /** The line of the lump sum, naming the payment it is owed for, in the owner's language as the interest line is. */
+    /** The line of the lump sum, naming the payment it is owed for, in the language of its document. */
     private function describeLumpSum(Model $owner, Money $paid): string
     {
-        $locale = $this->languageOf($owner);
-
-        if ($locale === null) {
-            return sprintf('Lump sum for the late payment of %s', $paid->format());
-        }
+        $locale = LineDescriptions::languageFor($owner);
 
         return (string) Lang::get('billing::invoice.late_payment_lump_sum', ['amount' => LocalizedMoney::format($paid, $locale)], $locale);
-    }
-
-    /** The language the owner's model names through `HasLocalePreference`, or null where it names none. */
-    private function languageOf(Model $owner): ?string
-    {
-        $locale = $owner instanceof HasLocalePreference ? $owner->preferredLocale() : null;
-
-        return is_string($locale) && $locale !== '' ? $locale : null;
     }
 
     /** The surcharge over the base rate for this owner, in percentage points: the business one or the consumer one. */

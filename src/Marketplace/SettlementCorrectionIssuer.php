@@ -18,6 +18,7 @@ use Pushery\Billing\Exceptions\InvalidInvoiceCorrection;
 use Pushery\Billing\Models\InvoiceRecord;
 use Pushery\Billing\Models\MerchantCharge;
 use Pushery\Billing\Models\RefundAttempt;
+use Pushery\Billing\Support\DocumentLineTexts;
 use Pushery\Billing\Support\OwnerOfRecord;
 use Pushery\Billing\Tax\FreezeExchangeRateOnDocument;
 use Pushery\Billing\ValueObjects\ChainCorrection;
@@ -343,6 +344,7 @@ final readonly class SettlementCorrectionIssuer
         }
 
         $series = $this->correctionSeriesFor($original);
+        $locale = $original->languageOfItsDocuments();
 
         $correction = InvoiceRecord::model()::query()->create([
             // How the corrected supply was taxed, every column of it, and first, so the columns written below
@@ -360,6 +362,7 @@ final readonly class SettlementCorrectionIssuer
             'owner_id' => $original->owner_id,
             'number' => $this->numbers->allocate($series, $correctedOn->year),
             'currency' => $original->currency,
+            'locale' => $locale,
             'status' => InvoiceStatus::Open,
             // The month it happened, not the month it corrects. The original stays as issued.
             'issued_at' => $correctedOn,
@@ -436,7 +439,7 @@ final readonly class SettlementCorrectionIssuer
             'seller' => $original->getAttribute('seller'),
             'buyer' => $original->getAttribute('buyer'),
             'lines' => [[
-                'description' => $kind === InvoiceCorrectionKind::Cancellation ? 'Cancellation' : 'Correction',
+                'description' => DocumentLineTexts::forSettlementCorrection($kind, $locale),
                 'quantity' => 1,
                 'unit' => 'C62',
                 'unit_price_minor' => $netMinor,

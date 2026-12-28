@@ -9,6 +9,10 @@ namespace Pushery\Billing\Invoicing;
  * EN 16931 line needs: a name, a quantity + unit, the net unit price, the net line amount and the VAT
  * rate. Missing fields degrade to safe defaults (quantity 1, unit "C62" = one piece, zero amounts).
  *
+ * A net amount is the exception where the line states what was paid: read as zero, it would state a sale over
+ * nothing. The line keeps the amount paid as its amount and says so with `netUnstated`, because how much of it is
+ * tax was never written down.
+ *
  * A line whose rate is stored as null has no rate at all, which is not a rate of zero. Zero says the tax reached
  * the amount and came to nothing; no rate says the amount is not the issuer's supply: it was collected in the name
  * and on behalf of another party, and is stated so the document reconciles with what was paid. A line that does not
@@ -45,6 +49,11 @@ final readonly class Line
          * comparison somebody has to get right twice.
          */
         public ?string $periodKey = null,
+        /**
+         * Whether the line of a supply states what was paid for it and no net amount. The net amount then holds what
+         * was paid.
+         */
+        public bool $netUnstated = false,
     ) {}
 
     /** Whether this line is an amount collected on behalf of another party, which carries no rate. */
@@ -81,13 +90,15 @@ final readonly class Line
         // Null only where the line names its rate as null. A missing rate defaults to zero like every missing field:
         // only the writer of a document can say that an amount on it was not its supply.
         $rate = array_key_exists('tax_rate', $data) && $data['tax_rate'] === null ? null : ($data['tax_rate'] ?? 0);
+        $net = is_int($data['net_minor'] ?? null) ? $data['net_minor'] : null;
+        $paid = is_int($data['total_minor'] ?? null) ? $data['total_minor'] : null;
 
         return new self(
             description: is_string($data['description'] ?? null) ? $data['description'] : '',
             quantity: is_int($quantity) || is_float($quantity) ? (string) $quantity : '1',
             unit: is_string($data['unit'] ?? null) ? $data['unit'] : 'C62',
             unitPriceMinor: is_int($data['unit_price_minor'] ?? null) ? $data['unit_price_minor'] : 0,
-            netMinor: is_int($data['net_minor'] ?? null) ? $data['net_minor'] : 0,
+            netMinor: $net ?? $paid ?? 0,
             taxRate: $rate === null ? null : (is_int($rate) || is_float($rate) ? (float) $rate : 0.0),
             // Both ends or neither: half a period is not a period, and rendering one bound would produce a
             // document claiming a service that started and never finished.
@@ -97,6 +108,8 @@ final readonly class Line
             // cycle, and dropping it because a renderer never wrote the bounds would silently remove the
             // only value the idempotency check keys on.
             periodKey: is_string($data['period_key'] ?? null) && $data['period_key'] !== '' ? $data['period_key'] : null,
+            // An amount collected on behalf of another party has no rate and so no net to state apart from itself.
+            netUnstated: $net === null && $paid !== null && $rate !== null,
         );
     }
 }

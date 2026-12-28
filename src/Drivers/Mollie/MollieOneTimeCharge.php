@@ -19,7 +19,9 @@ use Pushery\Billing\Marketplace\MarketplaceSaleContext;
 use Pushery\Billing\Models\Order;
 use Pushery\Billing\Models\OrderItem;
 use Pushery\Billing\Support\BillingConnection;
+use Pushery\Billing\Support\CatalogLabel;
 use Pushery\Billing\Support\CheckoutUrls;
+use Pushery\Billing\Support\LineDescriptions;
 use Pushery\Billing\ValueObjects\ClientIntent;
 use Pushery\Billing\ValueObjects\Money;
 use Throwable;
@@ -84,7 +86,7 @@ final readonly class MollieOneTimeCharge implements OneTimeCharge
 
         try {
             $payment = $this->client->payments->create([
-                'description' => $this->addons->label($addonKey),
+                'description' => $this->addonName($billable, $addonKey),
                 'amount' => ['currency' => $price->currency, 'value' => $price->toDecimal()],
                 'customerId' => $customer,
                 'sequenceType' => 'oneoff',
@@ -147,7 +149,7 @@ final readonly class MollieOneTimeCharge implements OneTimeCharge
 
             OrderItem::model()::query()->create([
                 'order_id' => $order->id,
-                'description' => $this->addons->label($addonKey),
+                'description' => $this->addonName($billable, $addonKey),
                 'unit_price_minor' => $price->minorUnits,
                 'quantity' => 1,
                 'total_minor' => $price->minorUnits,
@@ -158,5 +160,11 @@ final readonly class MollieOneTimeCharge implements OneTimeCharge
 
             return $order;
         });
+    }
+
+    /** The name of the add-on in the language of the buyer's documents, for the order line and Mollie's page. */
+    private function addonName(Model $billable, string $addonKey): string
+    {
+        return CatalogLabel::translate($this->addons->label($addonKey), LineDescriptions::languageFor($billable));
     }
 }

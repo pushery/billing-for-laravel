@@ -6,7 +6,12 @@ namespace Pushery\Billing\Models;
 
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
+use Closure;
+use Illuminate\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Translation\HasLocalePreference;
+use Illuminate\Database\DeadlockException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -16,9 +21,11 @@ use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Config;
-use Illuminate\Support\Facades\Lang;
+use Illuminate\Support\Traits\Localizable;
 use Override;
 use Pushery\Billing\Casts\UtcDateTime;
+use Pushery\Billing\Contracts\InvoiceNote;
+use Pushery\Billing\Contracts\SellerPartyResolver;
 use Pushery\Billing\Enums\DeemedSupplyOfGoods;
 use Pushery\Billing\Enums\DocumentSeries;
 use Pushery\Billing\Enums\FanReceiptTier;
@@ -36,6 +43,7 @@ use Pushery\Billing\Enums\TaxationBasis;
 use Pushery\Billing\Enums\TaxBaseChangeReason;
 use Pushery\Billing\Enums\TaxExemptionReason;
 use Pushery\Billing\Enums\TaxRateCategory;
+use Pushery\Billing\Events\InvoiceIssued;
 use Pushery\Billing\Invoicing\Guards\ChargeClaimKeyDeriver;
 use Pushery\Billing\Invoicing\Guards\ImmutableIssuedInvoiceGuard;
 use Pushery\Billing\Invoicing\Guards\MarginStatesNoTaxGuard;
@@ -45,10 +53,13 @@ use Pushery\Billing\Invoicing\Guards\TaxWithoutBasisGuard;
 use Pushery\Billing\Marketplace\DocumentRoleGuard;
 use Pushery\Billing\Models\Concerns\Replaceable;
 use Pushery\Billing\Models\Concerns\StoresMomentsWithTheirOffset;
+use Pushery\Billing\Support\LineDescriptions;
 use Pushery\Billing\Tax\UnionMembership;
 use Pushery\Billing\ValueObjects\CountingPeriod;
 use Pushery\Billing\ValueObjects\Invoice;
 use Pushery\Billing\ValueObjects\Money;
+use Throwable;
+use UnexpectedValueException;
 
 /**
  * A stored invoice. Maps to the neutral {@see Invoice} DTO the Invoices contract returns, so views
@@ -62,7 +73,11 @@ use Pushery\Billing\ValueObjects\Money;
  * @property ?string $provider_id
  * @property ?int $order_id
  * @property ?string $number
- * @property ?string $pdf_path
+ * @property ?string $pdf_path where the issued PDF is kept, on `pdf_disk`. Not frozen: an application that moves its files
+ *                             changes it together with `pdf_disk`
+ * @property ?string $pdf_disk the disk of `pdf_path`; null reads `billing.invoices.pdf_disk`
+ * @property ?string $pdf_sha256 the SHA-256 of the kept PDF, which a served file has to match; it stays as it is when the
+ *                               file moves
  * @property ?int $credited_invoice_id
  * @property ?string $credited_invoice_number
  * @property ?int $reissue_of_invoice_id
@@ -71,6 +86,7 @@ use Pushery\Billing\ValueObjects\Money;
  * @property int $total_minor
  * @property string $currency
  * @property ?string $locale
+ * @property ?string $note the application's note on the document, in its language; null where it has none
  * @property InvoiceStatus $status
  * @property ?Carbon $issued_at
  * @property ?Carbon $due_at
@@ -140,6 +156,9 @@ use Pushery\Billing\ValueObjects\Money;
  */
 class InvoiceRecord extends Model
 {
+    use Localizable {
+        withLocale as private;
+    }
     use Replaceable;
     use StoresMomentsWithTheirOffset;
 
@@ -147,7 +166,7 @@ class InvoiceRecord extends Model
 
     /** @var list<string> */
     protected $fillable = [
-        'owner_type', 'owner_id', 'provider', 'provider_id', 'order_id', 'number', 'pdf_path', 'total_minor', 'currency', 'locale',
+        'owner_type', 'owner_id', 'provider', 'provider_id', 'order_id', 'number', 'pdf_path', 'pdf_disk', 'total_minor', 'currency', 'locale', 'note',
         'status', 'issued_at', 'due_at', 'credited_invoice_id', 'credited_invoice_number', 'reissue_of_invoice_id', 'restates_invoice_id',
         'reinstates_invoice_id', 'refund_attempt_id', 'correction_key',
         'buyer', 'subtotal_minor',
@@ -236,6 +255,8 @@ class InvoiceRecord extends Model
         // The language the document is written in. The readable document renders in it, so a document whose
         // language could change would read differently to everybody who had already been given it.
         'locale',
+        // The application's note on the document, frozen as it was worded when the document was issued.
+        'note',
     ];
 
     /**
@@ -409,13 +430,15 @@ class InvoiceRecord extends Model
         });
 
         // The seller a document names against the posture it carries. Skipped where no seller was
-        // snapshotted, so a single-seller row is untouched.
+        // snapshotted, so a single-seller row is untouched, and where the document states the seller and the
+        // posture of the one it refers to: that pair was judged when that document was written, under the
+        // name the platform had then, which may have changed since.
         self::creating(static function (self $invoice): void {
             $posture = $invoice->seller_posture;
             $seller = $invoice->getAttribute('seller');
             $company = Config::get('billing.company');
 
-            if ($posture instanceof SellerOfRecordPosture && is_array($seller)) {
+            if ($posture instanceof SellerOfRecordPosture && is_array($seller) && ! self::repeatsTheSellerItRefersTo($invoice, $posture, $seller)) {
                 new SellerMatchesPostureGuard()->assertMatches($posture, $seller, is_array($company) ? $company : []);
             }
         });
@@ -448,9 +471,37 @@ class InvoiceRecord extends Model
             $invoice->forceFill(['locale' => $invoice->locale ?? self::languageOfANewDocument($invoice)]);
         });
 
+        // The seller the document names, frozen as it is written, where the caller names none. Read from the
+        // resolver on every rendering instead, a document would name whoever sells then, and every issued one
+        // would move with the company. Registered after the guard of the posture, so its verdict stays as it
+        // was: it judges the sellers callers state. After every guard, so the application is asked about a
+        // document that passed them, although it has no id yet.
+        self::creating(static function (self $invoice): void {
+            if (! $invoice->namesASeller($invoice->getAttribute('seller'))) {
+                self::freezeCurrentSeller($invoice);
+            }
+        });
+
+        // The application's note on a document the package issues, asked for once. After the language, which it is
+        // worded in, and after the seller, so the application reads a document that is otherwise complete.
+        self::creating(static function (self $invoice): void {
+            if (($invoice->note ?? '') === '' && $invoice->locallyGenerated()) {
+                self::freezeCurrentNote($invoice);
+            }
+        });
+
         // And what an issued document may no longer change.
         self::updating(static function (self $invoice): void {
             new ImmutableIssuedInvoiceGuard()->assertUnchanged($invoice);
+        });
+
+        // Every document the package issues is announced, whoever writes it, an application's own write through the
+        // model included. A document mirrored from a provider carries the provider's id and is announced by the
+        // provider's event instead.
+        self::created(static function (self $invoice): void {
+            if ($invoice->locallyGenerated()) {
+                self::announceIssued($invoice);
+            }
         });
     }
 
@@ -571,6 +622,17 @@ class InvoiceRecord extends Model
     }
 
     /**
+     * The language of a document that belongs to this invoice, such as a credit note for it: the invoice's own, so the
+     * two read alike whatever the owner prefers by now. An invoice that kept none takes the one a new document would get.
+     *
+     * @internal
+     */
+    public function languageOfItsDocuments(): string
+    {
+        return $this->locale ?? self::languageOfANewDocument($this);
+    }
+
+    /**
      * Whether the recipient wrote this document on the supplier's behalf — a Gutschrift in the settlement
      * sense, not a correction.
      *
@@ -582,6 +644,35 @@ class InvoiceRecord extends Model
     public function isSelfBilled(): bool
     {
         return $this->settlement_document_type === SettlementDocumentType::SelfBilledInvoice;
+    }
+
+    /**
+     * Whether a party, in the form a document stores it, names anybody. A name of blanks is none.
+     *
+     * @param  mixed  $party  a party as a JSON column decodes it, which holds whatever was written there
+     *
+     * @internal
+     */
+    public static function isNamedParty(mixed $party): bool
+    {
+        $name = is_array($party) ? ($party['name'] ?? null) : null;
+
+        return is_string($name) && trim($name) !== '';
+    }
+
+    /**
+     * Whether a seller stored on this document names one. A seller without a name counts as none: it can still be
+     * written, and a rendering asks `SellerPartyResolver` for one. A settlement is the exception, and every stored
+     * seller counts there, because it is the merchant's, stated by whoever issued the document, and the default
+     * resolver would name the platform in its place.
+     *
+     * @param  mixed  $seller  the stored seller as the JSON column decodes it, null where the document holds none
+     *
+     * @internal
+     */
+    public function namesASeller(mixed $seller): bool
+    {
+        return $this->getAttribute('settlement_document_type') === null ? self::isNamedParty($seller) : $seller !== null;
     }
 
     /**
@@ -670,6 +761,132 @@ class InvoiceRecord extends Model
     }
 
     /**
+     * Whether a document states the seller and the posture of the one it corrects, charges again or restates.
+     *
+     * @param  array<array-key, mixed>  $seller  the seller the new document states
+     */
+    private static function repeatsTheSellerItRefersTo(self $invoice, SellerOfRecordPosture $posture, array $seller): bool
+    {
+        $reference = $invoice->getAttribute('credited_invoice_id')
+            ?? $invoice->getAttribute('reinstates_invoice_id')
+            ?? $invoice->getAttribute('reissue_of_invoice_id');
+
+        if ($reference === null) {
+            return false;
+        }
+
+        $referred = static::model()::query()->whereKey($reference)->first(['seller', 'seller_posture']);
+
+        // Loose on purpose: the same party in another key order is the same party, and MySQL reorders the keys.
+        return $referred instanceof self && $referred->seller_posture === $posture && $referred->seller == $seller;
+    }
+
+    /**
+     * Writes the seller the application names onto a document that is being written, and none where it cannot or where
+     * its answer has no name.
+     *
+     * A document that names no seller asks the resolver again on every rendering.
+     */
+    private static function freezeCurrentSeller(self $invoice): void
+    {
+        // The cast encodes the value as it is assigned, and refuses one it cannot encode, such as a name that is
+        // not UTF-8.
+        self::askTheApplication($invoice, static function () use ($invoice): void {
+            $seller = Container::getInstance()->make(SellerPartyResolver::class)->sellerFor($invoice)->toArray();
+
+            if (self::isNamedParty($seller)) {
+                $invoice->setAttribute('seller', $seller);
+            }
+        });
+    }
+
+    /**
+     * Writes the application's note onto a document that is being written, worded in its language, and none where it
+     * cannot.
+     */
+    private static function freezeCurrentNote(self $invoice): void
+    {
+        self::askTheApplication($invoice, static function () use ($invoice): void {
+            $note = trim($invoice->withLocale(
+                $invoice->locale,
+                static fn (): ?string => Container::getInstance()->make(InvoiceNote::class)->for($invoice),
+            ) ?? '');
+
+            if ($note === '') {
+                return;
+            }
+
+            // A text column takes such bytes on one engine and refuses the whole row on another.
+            if (! mb_check_encoding($note, 'UTF-8') || str_contains($note, "\0")) {
+                throw new UnexpectedValueException('The note of the invoice is not UTF-8 text, so the document carries none.');
+            }
+
+            $invoice->note = $note;
+        });
+    }
+
+    /**
+     * Asks the application for a part of a document that is being written, and lets the document go without it where
+     * that fails.
+     *
+     * What throws here is the application's defect, and so is an answer the column cannot hold. A document for money
+     * that moved must not fail for either, so the failure is reported. Inside a transaction the application is asked
+     * behind a savepoint, because on PostgreSQL a statement of its own that failed would otherwise abort the
+     * transaction the document is written in. A deadlock is passed on: the server has already ended that transaction,
+     * and there is nothing left to carry on in.
+     *
+     * @param  Closure(): void  $askAndAssign  asks and writes the answer onto the document
+     */
+    private static function askTheApplication(self $invoice, Closure $askAndAssign): void
+    {
+        $connection = $invoice->getConnection();
+
+        try {
+            $connection->transactionLevel() > 0 ? $connection->transaction($askAndAssign) : $askAndAssign();
+        } catch (DeadlockException $deadlock) {
+            throw $deadlock;
+        } catch (Throwable $failure) {
+            self::reportToTheApplication($failure);
+        }
+    }
+
+    /**
+     * Announces a document once the transaction it was written in commits, the outermost one included, so a write that
+     * rolls back announces nothing. What a listener throws is reported: the document stands either way, and the code
+     * that committed carries on.
+     */
+    private static function announceIssued(self $invoice): void
+    {
+        $invoice->getConnection()->afterCommit(static function () use ($invoice): void {
+            // With no transaction open the listeners are reached here, in the middle of the insert, before Eloquent has
+            // taken the new values as the stored ones, and one that saved the document would be refused for changing it.
+            // So they get a copy that has.
+            $announced = clone $invoice;
+            $announced->syncOriginal();
+
+            try {
+                Container::getInstance()->make(Dispatcher::class)->dispatch(new InvoiceIssued($announced));
+            } catch (Throwable $unheard) {
+                self::reportToTheApplication($unheard);
+            }
+        });
+    }
+
+    /**
+     * Hands a failure to the application's exception handler, where one is bound.
+     *
+     * Through the contract rather than Foundation's `report()` helper, which this package does not require.
+     */
+    private static function reportToTheApplication(Throwable $failure): void
+    {
+        $container = Container::getInstance();
+
+        if ($container->bound(ExceptionHandler::class)) {
+            $container->make(ExceptionHandler::class)->report($failure);
+        }
+    }
+
+    /**
      * The language a new document is written in: its owner's preferred one, or the application's.
      *
      * The owner is read only where its model can state a preference at all, so creating a document for any other
@@ -680,10 +897,9 @@ class InvoiceRecord extends Model
         $type = $invoice->getAttribute('owner_type');
         $class = is_string($type) ? (Relation::getMorphedModel($type) ?? $type) : null;
         $prefers = is_string($class) && is_subclass_of($class, Model::class) && is_subclass_of($class, HasLocalePreference::class);
-        $owner = $prefers ? $invoice->owner()->first() : null;
-        $preferred = $owner instanceof HasLocalePreference ? $owner->preferredLocale() : null;
 
-        return is_string($preferred) && $preferred !== '' ? $preferred : Lang::getLocale();
+        // The rule the lines the package writes itself follow too, so a document and its lines agree.
+        return LineDescriptions::languageFor($prefers ? $invoice->owner()->first() : null);
     }
 
     /**
