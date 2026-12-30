@@ -65,6 +65,7 @@ use Pushery\Billing\ValueObjects\SubscriptionSnapshot;
  * @property int $tier_adjustment_accrued
  * @property ?CollectionTiming $collection_timing
  * @property ?Carbon $paused_at
+ * @property ?Carbon $waived_at up to when nothing the subscription had written is collected any more, as cancelNow() ended it
  * @property ?Carbon $created_at
  * @property ?Carbon $updated_at
  */
@@ -83,7 +84,7 @@ class Subscription extends Model
         'current_period_start', 'current_period_end', 'scheduled_processing_at',
         'merchant_uid', 'merchant_type', 'merchant_id', 'declaration_reference', 'started_at',
         'seat_quantity', 'seat_quantity_since', 'seat_days_accrued', 'tier_adjustment_accrued', 'collection_timing',
-        'paused_at', 'customer_type', 'provider_schedule_id', 'monthly_terms_at', 'scheduled_swap_arranged_at',
+        'paused_at', 'customer_type', 'provider_schedule_id', 'monthly_terms_at', 'scheduled_swap_arranged_at', 'waived_at',
     ];
 
     /**
@@ -137,6 +138,8 @@ class Subscription extends Model
         'monthly_terms_at' => UtcDateTime::class,
         'scheduled_swap_arranged_at' => UtcDateTime::class,
         'paused_at' => UtcDateTime::class,
+        // Up to this moment nothing the subscription had written is collected any more: cancelNow() sets it.
+        'waived_at' => UtcDateTime::class,
     ];
 
     public function onTrial(): bool
@@ -448,6 +451,23 @@ class Subscription extends Model
         // it is the same mechanism that keeps every other state from being collected early.
         SubscriptionState::Trialing->value,
     ];
+
+    /**
+     * Whether the next run only ends this subscription: it is in one of {@see self::COLLECTED_STATES}, nothing is
+     * scheduled and its end has come.
+     *
+     * The local engine ends such a row in `endLapsedCancellations()` without collecting it, and
+     * {@see Order::ownerHasARunningSubscription()} does not count it as running. Both carry this condition in SQL.
+     *
+     * @internal
+     */
+    public function isOnlyEndedByTheNextRun(): bool
+    {
+        return in_array($this->status, self::COLLECTED_STATES, true)
+            && $this->scheduled_processing_at === null
+            && $this->ends_at !== null
+            && ! $this->ends_at->isFuture();
+    }
 
     /**
      * The rows a local engine should act on now: scheduled at or before the moment, in a state that may be

@@ -61,7 +61,13 @@ interface SubscriptionActions
      */
     public function resume(Model $billable, ?MerchantScope $merchant = null, ?string $type = null): void;
 
-    /** Cancel immediately, stopping billing now (no grace). Account deletion ends every contract this way. */
+    /**
+     * Cancel immediately, stopping billing now (no grace). Account deletion ends every contract this way.
+     *
+     * With the engine of this package, nothing more is collected for it: its open charges of their own close as failed,
+     * and neither a debit in flight that is refused nor a payment taken back later starts a new attempt. A debit in flight
+     * that succeeds is booked as usual. With Stripe or Shopify the provider collects.
+     */
     public function cancelNow(Model $billable, ?MerchantScope $merchant = null, ?string $type = null): void;
 
     /**

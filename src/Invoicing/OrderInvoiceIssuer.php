@@ -456,8 +456,14 @@ final readonly class OrderInvoiceIssuer
     /**
      * The document's tax shared out over its lines in proportion to their totals, adding up to it exactly.
      *
-     * A discount line takes a negative share, as its total is negative. Lines that add up to nothing have no
-     * proportion to share by, and their order charged no tax to share either.
+     * Each line takes its proportion rounded down, and the cents that leaves over go one each to the lines that lost
+     * the largest fraction, the earlier line first where two lost the same. So a line's share is less than a cent from
+     * its proportion, and a line whose proportion is a whole amount takes exactly that. {@see Money::allocate()} hands
+     * the leftover to the first entries, whatever they lost, which stated a line a cent off its own net.
+     *
+     * A discount line takes a negative share, as its total is negative. It is rounded down as well, so what is left
+     * over is never negative. Lines that add up to nothing have no proportion to share by, and their order charged
+     * no tax to share either.
      *
      * @param  list<OrderItem>  $items
      * @return list<int>
@@ -465,11 +471,27 @@ final readonly class OrderInvoiceIssuer
     private function taxShares(Money $tax, array $items): array
     {
         $totals = array_map(static fn (OrderItem $item): int => $item->total_minor, $items);
+        $sum = array_sum($totals);
 
-        if ($tax->isZero() || $totals === [] || array_sum($totals) <= 0) {
+        if ($tax->isZero() || $totals === [] || $sum <= 0) {
             return array_fill(0, count($totals), 0);
         }
 
-        return array_map(static fn (Money $share): int => $share->minorUnits, $tax->allocate(...$totals));
+        // What rounding down takes off each line, in units of one `$sum`th of a cent. PHP's remainder has the sign of
+        // the dividend, so a negative line's is moved up into the same range as the others.
+        $lost = array_map(static fn (int $total): int => (($tax->minorUnits * $total) % $sum + $sum) % $sum, $totals);
+        $shares = array_map(static fn (int $total, int $rest): int => intdiv($tax->minorUnits * $total - $rest, $sum), $totals, $lost);
+
+        // What all lines lost together is a whole number of cents, and that many lines take one more. The sort is
+        // stable, so of two lines that lost the same the earlier one comes first.
+        $leftOver = intdiv(array_sum($lost), $sum);
+        arsort($lost);
+        $toppedUp = array_flip(array_slice(array_keys($lost), 0, $leftOver));
+
+        return array_map(
+            static fn (int $share, int $index): int => isset($toppedUp[$index]) ? $share + 1 : $share,
+            $shares,
+            array_keys($shares),
+        );
     }
 }

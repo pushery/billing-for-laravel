@@ -24,9 +24,23 @@ use Symfony\Component\Mime\Exception\ExceptionInterface;
  */
 final readonly class AsciiAddress
 {
-    /** The address with its domain in ASCII, or the address as it came where its domain has no such form. */
+    /** The most characters a host name can have, which follows from the 255 octets RFC 1035 allows a name on the wire. */
+    private const int LONGEST_HOST_NAME = 253;
+
+    /**
+     * The address with its domain in ASCII, or the address as it came where its domain has no such form.
+     *
+     * A domain longer than a host name can be stays as it came as well. No mail reaches it, and the time ICU takes over
+     * a domain grows much faster than its length, so it is not handed to the encoder.
+     */
     public static function of(string $address): string
     {
+        $at = strrpos($address, '@');
+
+        if ($at !== false && mb_strlen(substr($address, $at + 1)) > self::LONGEST_HOST_NAME) {
+            return $address;
+        }
+
         try {
             $written = new IdnAddressEncoder()->encodeString($address);
         } catch (ExceptionInterface) {
@@ -61,12 +75,18 @@ final readonly class AsciiAddress
     /**
      * The address in every form it can be kept in: as it came, with its domain in ASCII, and with its domain in letters.
      *
+     * A domain longer than a host name can be is not turned into either form, also where it came in ASCII.
+     *
      * @return non-empty-list<string>
      */
     public static function spellings(string $address): array
     {
         $written = self::of($address);
         $inLetters = preg_replace_callback('/(?<=@)[^@]*xn--[^@]*$/iD', static function (array $domain): string {
+            if (mb_strlen($domain[0]) > self::LONGEST_HOST_NAME) {
+                return $domain[0];
+            }
+
             $letters = idn_to_utf8($domain[0]);
 
             return $letters === false ? $domain[0] : $letters;

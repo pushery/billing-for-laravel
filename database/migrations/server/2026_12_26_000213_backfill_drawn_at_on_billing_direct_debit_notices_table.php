@@ -7,6 +7,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Pushery\SQLens\Attributes\SqlensIgnore;
 
 /**
  * Counts the notices of one order's charge whose day had passed before the upgrade as drawn.
@@ -16,7 +17,9 @@ use Illuminate\Support\Facades\Schema;
  * unused, and so does every notice of a subscription's cycles, which names no order. Only an empty column is filled, so a
  * second run changes nothing.
  */
-return new class extends Migration
+return new
+#[SqlensIgnore(['GEN.L4.DOWN_MISSING'], reason: 'The filled values live in the column that the rollback of the migration before this one drops, so there is nothing to restore.')]
+class extends Migration
 {
     public function up(): void
     {

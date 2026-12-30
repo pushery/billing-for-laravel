@@ -98,6 +98,23 @@ final readonly class PreNotifications
     }
 
     /**
+     * The earliest unused notice for this order's charge whose day is today or still to come, whatever mandate it names,
+     * or null when there is none.
+     *
+     * @internal
+     */
+    public function waitingFor(Order $order): ?DirectDebitNotice
+    {
+        return DirectDebitNotice::model()::query()
+            ->where('order_id', $order->getKey())
+            ->whereNull('drawn_at')
+            // A date cast is written with its time, which SQLite compares as text, so the day alone counts today's in.
+            ->where('debit_on', '>=', Carbon::now()->utc()->toDateString())
+            ->orderBy('debit_on')
+            ->first();
+    }
+
+    /**
      * Use up the notices of this order's charge, as the order is about to be charged.
      *
      * A notice that names an order announces one debit. A further debit of the same order, after the bank returned this

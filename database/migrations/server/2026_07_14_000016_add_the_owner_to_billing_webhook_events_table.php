@@ -7,6 +7,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 use Pushery\Billing\Support\BillingSchema;
 use Pushery\Billing\Support\TableLookup;
+use Pushery\SQLens\Attributes\SqlensIgnore;
 
 /**
  * The owner of a webhook delivery, for payments-only mode.
@@ -16,7 +17,9 @@ use Pushery\Billing\Support\TableLookup;
  * and a purchase need to outlive theirs. Payments-only mode has neither of those tables and runs this migration
  * instead of that one. Where both run, that one comes first and this one finds the owner in place.
  */
-return new class extends Migration
+return new
+#[SqlensIgnore(['GEN.L4.DOWN_MISSING'], reason: 'Dropping the owner could take it from every delivery stored since add_erasure_columns added it, and where this migration added it, rolling back the migration that creates the table drops it.')]
+class extends Migration
 {
     public function up(): void
     {

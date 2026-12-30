@@ -37,6 +37,6 @@ final readonly class FailCycleOnPayment
             return;
         }
 
-        $engine->fail($event->reference);
+        $engine->fail($event->reference, $event->reason ?? 'charge_refused');
     }
 }

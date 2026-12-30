@@ -7,7 +7,6 @@ namespace Pushery\Billing\Models;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Str;
 use Override;
 use Pushery\Billing\Casts\UtcDateTime;
 use Pushery\Billing\Enums\AppendOnlyDeletion;
@@ -15,6 +14,7 @@ use Pushery\Billing\Enums\CancellationKind;
 use Pushery\Billing\Enums\CancellationTiming;
 use Pushery\Billing\Enums\DeclarationStatus;
 use Pushery\Billing\Models\Concerns\AppendOnly;
+use Pushery\Billing\Models\Concerns\IssuesDeclarationToken;
 use Pushery\Billing\Models\Concerns\Replaceable;
 use Pushery\Billing\Models\Concerns\StoresMomentsWithTheirOffset;
 
@@ -57,6 +57,7 @@ use Pushery\Billing\Models\Concerns\StoresMomentsWithTheirOffset;
 class CancellationDeclaration extends Model
 {
     use AppendOnly;
+    use IssuesDeclarationToken;
     use Replaceable;
     use StoresMomentsWithTheirOffset;
 
@@ -103,16 +104,6 @@ class CancellationDeclaration extends Model
     public function scopeAwaitingReview(Builder $query): void
     {
         $query->where('status', DeclarationStatus::AwaitingReview->value)->orderBy('declared_at');
-    }
-
-    #[Override]
-    protected static function booted(): void
-    {
-        self::creating(static function (self $declaration): void {
-            if ($declaration->getAttribute('token') === null) {
-                $declaration->setAttribute('token', Str::lower(Str::random(40)));
-            }
-        });
     }
 
     /**

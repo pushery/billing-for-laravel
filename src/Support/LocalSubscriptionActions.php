@@ -6,6 +6,7 @@ namespace Pushery\Billing\Support;
 
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
+use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Event;
@@ -19,6 +20,7 @@ use Pushery\Billing\Contracts\ProrationStrategy;
 use Pushery\Billing\Contracts\SubscriptionActions;
 use Pushery\Billing\Drivers\NullSubscriptionActions;
 use Pushery\Billing\Enums\BillingInterval;
+use Pushery\Billing\Enums\OrderStatus;
 use Pushery\Billing\Enums\SubscriptionState;
 use Pushery\Billing\Enums\SwapTiming;
 use Pushery\Billing\Events\SubscriptionPaused;
@@ -112,6 +114,9 @@ final readonly class LocalSubscriptionActions implements AppliesScheduledSwaps, 
      * driver, because on a driver that collects in advance the rest of the period may have been refunded,
      * and one rule for all of them is the one a screen can rely on.
      *
+     * A planned run stays where it is, a retry of the dunning or an announced debit included. An empty schedule
+     * gets the period end, except in arrears, where it means that no attempt is left.
+     *
      * @throws InvalidArgumentException when the subscription was canceled to a moment inside its period
      */
     public function resume(Model $billable, ?MerchantScope $merchant = null, ?string $type = null): void
@@ -128,18 +133,23 @@ final readonly class LocalSubscriptionActions implements AppliesScheduledSwaps, 
             throw EndInsidePeriodIsFinal::forResume($early);
         }
 
-        $subscription->update([
-            'ends_at' => null,
-            'scheduled_processing_at' => $subscription->current_period_end,
-        ]);
+        $changes = ['ends_at' => null];
+
+        // Left out of the write where a run is planned, so one that plans anew at the same time keeps its date.
+        if ($subscription->scheduled_processing_at === null && ! $subscription->pastDue()) {
+            $changes['scheduled_processing_at'] = $subscription->current_period_end;
+        }
+
+        $subscription->update($changes);
     }
 
     /**
      * End the subscription at a moment inside the period it is in.
      *
      * The same shape as `cancel()` with an earlier date: the row stays `active` until then and `ends_at`
-     * marks the grace period. The last cycle moves to that moment, where it bills the days up to it and
-     * closes the subscription.
+     * marks the grace period. A run planned later, or none, moves to that moment, where it bills the days up
+     * to it and closes the subscription. An earlier run keeps its date, an announced debit for one, and in
+     * arrears the schedule stays as the dunning left it.
      *
      * @throws InvalidArgumentException when the moment has passed or lies after the period end
      */
@@ -160,10 +170,15 @@ final readonly class LocalSubscriptionActions implements AppliesScheduledSwaps, 
             return;
         }
 
-        $subscription->update([
-            'ends_at' => CarbonImmutable::instance($endsAt),
-            'scheduled_processing_at' => CarbonImmutable::instance($endsAt),
-        ]);
+        $changes = ['ends_at' => CarbonImmutable::instance($endsAt)];
+        $planned = $subscription->scheduled_processing_at;
+
+        // Left out of the write where the schedule stays, so a run that plans anew at the same time keeps its date.
+        if (! $subscription->pastDue() && ($planned === null || $planned->greaterThan($endsAt))) {
+            $changes['scheduled_processing_at'] = CarbonImmutable::instance($endsAt);
+        }
+
+        $subscription->update($changes);
     }
 
     /**
@@ -232,31 +247,57 @@ final readonly class LocalSubscriptionActions implements AppliesScheduledSwaps, 
      * That is what account deletion, a withdrawal and a reversed sale need, and they take this path. It is
      * deliberately ungated, because account deletion must not be able to fail. An owner who asks to leave is
      * ended through {@see self::endNow()} instead, which bills the days they had.
+     *
+     * What the subscription had written by now is not collected either. `waived_at` records the moment
+     * ({@see WaivedOrders}), its open charges of their own close as failed, and its arrears end with it. Credit such a
+     * charge had spent goes back to the balance.
      */
     public function cancelNow(Model $billable, ?MerchantScope $merchant = null, ?string $type = null): void
     {
-        $subscription = $this->subscriptionFor($billable, $merchant, $type);
+        // Run again after a deadlock, where this transaction is the outermost one, the only one the framework runs again:
+        // the orders are locked here before the balance, and after it where the engine closes an order. The row is read
+        // inside the transaction and under a lock, because a model saved in an attempt that was rolled back still takes
+        // its values for stored, so a second attempt with it would write nothing.
+        BillingConnection::connection()->transaction(function () use ($billable, $merchant, $type): void {
+            $subscription = $this->subscriptionFor($billable, $merchant, $type, lock: true);
 
-        if (! $subscription instanceof Subscription) {
-            return;
-        }
+            if (! $subscription instanceof Subscription) {
+                return;
+            }
 
-        $this->endWithoutBilling($subscription);
+            $this->endWithoutBilling($subscription);
+
+            // The arrears go too, so no further attempt, reminder or late fee follows from them.
+            $subscription->update([
+                'waived_at' => CarbonImmutable::now(),
+                'delinquent_since' => null,
+                'dunning_level' => 0,
+                'payment_reminded_on' => null,
+            ]);
+
+            $spentCredit = Container::getInstance()->make(SpentCredit::class);
+
+            foreach (WaivedOrders::openChargesOf($subscription) as $charge) {
+                $spentCredit->giveBack($billable, $charge);
+                $charge->update(['status' => OrderStatus::Failed, 'processed_at' => Carbon::now()]);
+            }
+        }, LockedRow::ATTEMPTS);
     }
 
     /**
      * End it now because the owner asked, and bill the days of the period in progress they have already had.
      *
      * Those days were provided and nothing has been paid for them yet, so they are owed, and ending the row the
-     * way {@see self::cancelNow()} does would leave them unbilled. This is {@see self::cancelAt()} at the present
-     * moment instead: the last cycle is due now, and the next run bills the days up to it and closes the
-     * subscription. Until that run the row stays what it was, as it does after any `cancelAt()`, so it cannot be
-     * replaced by a new subscription while its last cycle is still open.
+     * way {@see self::cancelNow()} does would leave them unbilled. It ends the way a cancellation as of now does, but
+     * the last cycle is due now, also for a subscription in arrears whose schedule {@see self::cancelAt()} leaves as
+     * it is: the next run bills the days up to it and closes the subscription. Until that run the row stays what it
+     * was, as it does after any `cancelAt()`, so it cannot be replaced by a new subscription while its last cycle is
+     * still open.
      *
      * A period that has already ended is billed in full, because every day of it was provided. Its collection is
      * due or being retried, so the row ends at that period end and keeps its schedule. A row that does not know
-     * its period, or is in a state no run collects, has nothing that could be billed and ends as `cancelNow()`
-     * ends it.
+     * its period, or is in a state no run collects, has nothing that could be billed and ends at once. Unlike
+     * {@see self::cancelNow()}, this waives nothing: what the subscription already owes stays owed.
      */
     public function endNow(Model $billable, ?MerchantScope $merchant = null, ?string $type = null): void
     {
@@ -441,13 +482,14 @@ final readonly class LocalSubscriptionActions implements AppliesScheduledSwaps, 
         return $subscription->tier_key !== null && $this->planner->timingFor($subscription->tier_key, $tierKey) === SwapTiming::PeriodEnd;
     }
 
-    private function subscriptionFor(Model $billable, ?MerchantScope $merchant, ?string $type = null): ?Subscription
+    private function subscriptionFor(Model $billable, ?MerchantScope $merchant, ?string $type = null, bool $lock = false): ?Subscription
     {
-        return Subscription::model()::query()
+        $query = Subscription::model()::query()
             ->forOwner($billable)
             ->ofType($type)
             ->forMerchant($merchant)
-            ->latest('id')
-            ->first();
+            ->latest('id');
+
+        return ($lock ? $query->lockForUpdate() : $query)->first();
     }
 }

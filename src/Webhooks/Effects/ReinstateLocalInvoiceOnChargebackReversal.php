@@ -36,6 +36,10 @@ use RuntimeException;
  * reversed, which `ChargebackReversed::$standingRefunded` states. A refund that still stands stays credited, and a second
  * delivery of the same reversal finds nothing left to charge.
  *
+ * An amendment after a change to a cheaper plan is never charged again, since no money went back for it. Nor does it
+ * limit what may stay credited here, as it limits a credit note: a refund credited before the amendment stays credited
+ * although the two together exceed the invoice, and charging the difference would bill money that is still refunded.
+ *
  * ## The supply it states
  *
  * The supply of the invoice it charges again, taxed the same way: the tax position, the buyer, the buyer's reference and the
@@ -89,7 +93,7 @@ final readonly class ReinstateLocalInvoiceOnChargebackReversal implements Dedupe
     /** The decision and the document, both inside the caller's lock on the invoice. */
     private function reinstate(InvoiceRecord $invoice, Money $standing): void
     {
-        $charge = LocalInvoiceCredit::of($invoice)->standing() - min($standing->minorUnits, $invoice->total_minor);
+        $charge = LocalInvoiceCredit::of($invoice)->standing() - $standing->minorUnits;
 
         if ($charge <= 0) {
             return;

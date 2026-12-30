@@ -44,7 +44,7 @@ final class MolliePingCounts
     /** Count one classic ping that names $payment. */
     public static function named(string $payment): void
     {
-        RateLimiter::hit(self::repeatKey($payment), self::SECONDS);
+        RateLimiter::increment(self::repeatKey($payment), self::SECONDS);
     }
 
     /**
@@ -54,7 +54,7 @@ final class MolliePingCounts
     public static function unknown(Request $request, string $payment): void
     {
         if ($request->input('type') === null && $request->input('entityId') === null) {
-            RateLimiter::hit(self::unknownKey($payment), self::SECONDS);
+            RateLimiter::increment(self::unknownKey($payment), self::SECONDS);
         }
     }
 

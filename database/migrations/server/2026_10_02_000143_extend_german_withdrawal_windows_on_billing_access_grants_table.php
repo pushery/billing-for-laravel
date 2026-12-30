@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Pushery\Billing\Consumer\GermanWithdrawalPeriod;
 use Pushery\Billing\Consumer\GermanWithdrawalPolicy;
 use Pushery\Billing\Contracts\ConsumerWithdrawalPolicy;
+use Pushery\SQLens\Attributes\SqlensIgnore;
 
 /**
  * Extends the withdrawal windows the German reading froze before it counted whole days.
@@ -24,7 +25,9 @@ use Pushery\Billing\Contracts\ConsumerWithdrawalPolicy;
  * Nothing is shortened. Fourteen days counted across a change to summer time can end later on the German clock than
  * the German calendar day does, and then the old end stays.
  */
-return new class extends Migration
+return new
+#[SqlensIgnore(['GEN.L4.DOWN_MISSING'], reason: 'Each extended window was the statutory window of its sale all along, and the shorter end refused buyers who were in time.')]
+class extends Migration
 {
     public function up(): void
     {

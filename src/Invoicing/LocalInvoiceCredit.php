@@ -4,12 +4,16 @@ declare(strict_types=1);
 
 namespace Pushery\Billing\Invoicing;
 
+use Pushery\Billing\Enums\InvoiceCorrectionKind;
 use Pushery\Billing\Models\InvoiceRecord;
 use Pushery\Billing\Models\Order;
 
 /**
- * What a locally raised invoice stands credited at: what its credit notes credited, less what the invoices that
- * charge it again charged.
+ * What a locally raised invoice stands credited at for money that went back: what its credit notes credited for it,
+ * less what the invoices that charge it again charged.
+ *
+ * An amendment reduces the invoice too, once credit from a change to a cheaper plan is spent, and no money goes back
+ * for it. It is counted apart: it lowers what a credit note may still state, and it is never charged again.
  *
  * Two effects write documents that move this figure, the credit note for money going back and the invoice that
  * charges a credited amount again once a chargeback is reversed. Both decide from it, so both read it here.
@@ -27,8 +31,12 @@ use Pushery\Billing\Models\Order;
 final readonly class LocalInvoiceCredit
 {
     private function __construct(
-        /** What the credit notes against the invoice credited, together. */
+        /** What the invoice states. */
+        private int $total,
+        /** What the credit notes for money that went back credited, together. */
         public int $credited,
+        /** What the amendments took off the consideration, together. No money went back for them. */
+        public int $reduced,
         /** What the invoices that charge a credited amount of it again charged, together. */
         public int $reinstated,
     ) {}
@@ -36,9 +44,14 @@ final readonly class LocalInvoiceCredit
     public static function of(InvoiceRecord $invoice): self
     {
         $credited = 0;
+        $reduced = 0;
 
-        foreach (InvoiceRecord::model()::query()->where('credited_invoice_id', $invoice->id)->lockForUpdate()->get(['total_minor']) as $note) {
-            $credited += $note->total_minor;
+        foreach (InvoiceRecord::model()::query()->where('credited_invoice_id', $invoice->id)->lockForUpdate()->get(['total_minor', 'correction_kind']) as $note) {
+            if ($note->correction_kind === InvoiceCorrectionKind::Amendment) {
+                $reduced += $note->total_minor;
+            } else {
+                $credited += $note->total_minor;
+            }
         }
 
         $reinstated = 0;
@@ -47,7 +60,7 @@ final readonly class LocalInvoiceCredit
             $reinstated += $reinstatement->total_minor;
         }
 
-        return new self($credited, $reinstated);
+        return new self($invoice->total_minor, $credited, $reduced, $reinstated);
     }
 
     /**
@@ -96,9 +109,19 @@ final readonly class LocalInvoiceCredit
             ->first();
     }
 
-    /** What the invoice stands credited at now. */
+    /** What the invoice stands credited at now for money that went back. */
     public function standing(): int
     {
         return $this->credited - $this->reinstated;
+    }
+
+    /**
+     * The most a credit note may bring the invoice to for money that went back: what it states, less its reductions, so
+     * that the note does not take all its corrections together beyond it. Only the credit note reads this. A reversed
+     * chargeback charges again what stands credited beyond what is still refunded, without this limit.
+     */
+    public function creditableForMoneyBack(): int
+    {
+        return max(0, $this->total - $this->reduced);
     }
 }

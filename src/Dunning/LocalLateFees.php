@@ -18,7 +18,8 @@ use Pushery\Billing\ValueObjects\Money;
 
 /**
  * The LateFees of a driver whose cycle the package bills itself: the fee becomes an open order of its own, and the
- * engine collects it once a cycle of the owner has been paid ({@see LocalBillingEngine::collectLateFees()}).
+ * engine ({@see LocalBillingEngine}) collects it once a cycle of the owner has been paid. A fee whose charge failed is
+ * also tried again on the rungs of the dunning ladder where no subscription of the owner runs.
  *
  * ## An order of its own, not a line on the next cycle
  *

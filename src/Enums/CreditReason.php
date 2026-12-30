@@ -65,6 +65,9 @@ enum CreditReason: string
      * cycles for the same owner spend the same balance twice — so a refusal has to return it, and this is
      * the entry that says so.
      *
+     * The same entry gives the credit back of every order closed uncollected because `cancelNow()` waived
+     * it, the open charges that `cancelNow()` closes itself included.
+     *
      * A separate case rather than a positive ChargeOffset, for the reason AddonReversal is separate from
      * AddonTopup: "they used their credit" and "the attempt failed, here it is back" are different answers,
      * and a report that netted them would show a dunning customer as having spent nothing.

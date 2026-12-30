@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Pushery\Billing\Support\BillingSchema;
 use Pushery\Billing\Support\TableLookup;
+use Pushery\SQLens\Attributes\SqlensIgnore;
 
 /**
  * The host key of a webhook delivery's owner in PostgreSQL's native uuid type, for payments-only mode.
@@ -16,7 +17,9 @@ use Pushery\Billing\Support\TableLookup;
  * where the other ran, and leaves it. Like that one, it does nothing on another engine or where the host keys its
  * models by integer.
  */
-return new class extends Migration
+return new
+#[SqlensIgnore(['GEN.L4.DOWN_MISSING'], reason: 'In full mode the migration this one stands in for turns the type back, and in payments-only mode rolling back the migration that creates the table drops the column.')]
+class extends Migration
 {
     public function up(): void
     {

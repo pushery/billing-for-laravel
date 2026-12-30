@@ -1894,6 +1894,9 @@ return [
         // invoices copy the number its provider already issued.
         'number_prefix' => env('BILLING_INVOICE_NUMBER_PREFIX', 'INV'),
         'pdf_disk' => env('BILLING_INVOICE_PDF_DISK'),
+        // The time zone of your books, such as `Europe/Berlin`. The service period and the day of supply of an invoice
+        // raised from an order, and the period a payment taken back is named for, are counted in it; left null, in UTC.
+        'timezone' => env('BILLING_INVOICE_TIMEZONE'),
         // A note on an invoice to a customer, such as the time they have to object to it: a translation key, read in
         // the language of the document, or the text itself. It is written onto each invoice as it is issued and stays
         // as it was, and the page, the PDF and both e-invoices state it. A correction and a document to a seller carry

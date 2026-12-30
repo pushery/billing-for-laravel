@@ -13,7 +13,8 @@ use Pushery\Billing\ValueObjects\ClientIntent;
  * A payment page for a charge on the mandate that is still open, on which the owner pays that same order.
  *
  * A charge on the mandate stays open where the owner has no mandate that can be charged off-session, or where the
- * provider refused it, and is otherwise collected after the owner's next paid cycle. The page lets the owner pay it
+ * provider refused it, and is otherwise collected after the owner's next paid cycle, or on the rungs of the dunning
+ * ladder where no subscription of the owner runs. The page lets the owner pay it
  * now. Once the provider confirms the payment, the order {@see ChargesOnTheMandate::chargeOnTheMandate()} wrote is paid,
  * documented and announced as it is when the mandate pays it, and no second order is written. The payment also grants a
  * mandate, which becomes the owner's default where they have none.

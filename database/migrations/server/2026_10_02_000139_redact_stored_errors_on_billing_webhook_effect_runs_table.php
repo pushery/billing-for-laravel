@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
+use Pushery\SQLens\Attributes\SqlensIgnore;
 
 /**
  * Replaces the error texts failed webhook effects stored before they were redacted.
@@ -17,7 +18,9 @@ use Illuminate\Support\Facades\DB;
  * one is replaced. The run itself stays: its status, its attempts and the delivery it can be replayed from.
  * The full message of a failure reached the application's exception handler when it happened.
  */
-return new class extends Migration
+return new
+#[SqlensIgnore(['GEN.L4.DOWN_MISSING'], reason: 'The stored texts were removed because they could carry personal data, so there is nothing to put back.')]
+class extends Migration
 {
     public function up(): void
     {

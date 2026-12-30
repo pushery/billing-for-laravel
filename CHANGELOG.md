@@ -4,6 +4,58 @@ All notable changes to `pushery/billing-for-laravel` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.81.0] - 2026-12-30
+
+### ✨ Added
+
+- **A failed charge is tried again once no subscription of its owner pays.** A charge of its own is a late fee, default interest, the rest of a period, a payment collected again after a chargeback or a charge on the mandate. One the provider refused or the bank returned waited for the owner's next paid cycle, which an owner whose subscription has ended never has, so nobody collected it and nobody heard of it. A run now tries it on the rungs of `billing.dunning` and announces each direct debit on its own. The mails, fees and interest of the dunning stay out of it. While a subscription runs, the next paid cycle collects the charge as before. A charge that had already failed before the update is not picked up.
+
+  **Upgrade:** two new migrations, `2026_12_27_000214_add_the_retry_to_billing_orders_table` and `2026_12_27_000215_index_the_retry_of_billing_orders_table`, add `retry_since` and `retry_at` to `billing_orders` and an index on `retry_at`, and `php artisan migrate` runs them. A host that keeps the migrations in its own `database/migrations` copies both from `vendor/pushery/billing-for-laravel/database/migrations/server`. An application that collects such charges itself stops doing so for those that fail from now on.
+- **`Events\ChargeLeftOpen` says that no run collects a charge any more.** It is dispatched once after the last rung, or with the first failure where the ladder has none, and carries the order and the reason of the last attempt, such as the code of the bank. The package sends the owner nothing for it, so the application decides what to tell them.
+- **`Order::isWaived()` says that nothing is owed for an order any more.** That is so for what a subscription had been charged when `cancelNow()` ended it. An application with a listener of its own on `PaymentFailed` asks it before it turns to the customer. The answer covers the charges that name no subscription as well: a payment collected again after a chargeback, a late fee, default interest and the lump sum. It is `true` for an order paid before the subscription ended, too.
+
+  **Upgrade:** nothing to do.
+
+### 🐛 Fixed
+
+- **Nothing is collected any more once `cancelNow()` has ended a subscription.** Account deletion, a withdrawal, a reversed sale and `BillingAdmin::cancel()` end one this way, with nothing more owed. A direct debit in flight that the bank refused afterwards, an older payment the customer took back and a charge already announced were still collected, and a reversed chargeback gave the ended subscription a next run. `cancelNow()` now records the moment in `waived_at`: the open charges of the subscription close as failed, credit spent on such a charge goes back to the balance, the arrears and reminders end, and what fails later starts no new attempt and sends the customer no mail. `PaymentFailed` still reaches the listeners of the application where the provider reports the refused payment. A debit in flight that succeeds is booked as before and owes no default interest. A charge on the mandate belongs to no subscription and stays open. This is the package's own engine; with Stripe or Shopify the provider collects.
+
+  **Upgrade:** a third new migration, `2026_12_28_000216_add_waived_at_to_billing_subscriptions_table`, adds `waived_at` to `billing_subscriptions`, and `php artisan migrate` runs it. A host that keeps the migrations in its own `database/migrations` copies it from `vendor/pushery/billing-for-laravel/database/migrations/server`. A subscription that `cancelNow()` ended before the update has no such moment and is collected as before.
+- **A run reads a subscription again before it charges it.** It read up to 1,000 due subscriptions at once and charged them one after another as it had read them. A subscription that was canceled, paused or moved to another plan in the meantime was still charged, and at the old price. One ended with `cancelNow()` while the provider answered became past due again when the charge was refused. The run now takes each subscription as it stands before the charge. Pricing runs the application's own steps and can take a while, so the run reads the subscription once more, under a lock, before it writes the order: one that has ended gets none, and one whose plan has changed is priced anew by the next run. It looks for `cancelNow()` again before it asks the provider and after the answer, and a direct debit is no longer announced for a subscription that ended while the run announced others. A cycle left out after it was priced is logged with its subscription. The day of an announced debit, and a cycle made due again, are written only while the subscription is still collected, by a query and not through the model, so its `updated` event does not fire for them.
+- **A subscription stays ended when `cancelNow()` comes while a failed charge is written down.** The run wrote the failed order first and then the subscription, as it had read it before. When a listener on the order or another process ended the subscription in between, it became past due again, and the customer got reminders and a late fee for a period nothing is owed for. The run now locks the subscription first and reads it again once the order is written. Where nothing is owed any more, the subscription stays ended, credit spent on the charge goes back to the balance, and `PaymentFailed` is not dispatched. For a late fee, the engine now asks for `cancelNow()` directly before it calls the provider, after the text of the charge is built.
+- **`billing:release-claim` says when no run collects a released cycle.** It promised that the next run takes the cycle up, also where its subscription had ended, was gone or was paused. The rest of a period whose subscription is gone stays a charge of its own, where the command had marked it as a failed cycle that nobody collects.
+- **An invoice for a gross price states the tax of the statutory rate, to the cent.** To split a gross price into net and tax, the package read the rate off a tax that was rounded already: at 71.76 it took 18.99 % for 19 % and stated 11.45 of tax instead of 11.46. At 19 %, about one amount in seven below 98.00 was a cent off, too high or too low. This holds for the invoices of the package's own engine, for payments in person with Mollie and Stripe, and for tips and prices the buyer chooses. What was charged was right. The split uses the statutory rate now.
+
+  **Upgrade:** nothing to do. Invoices already issued stay as they are.
+- **Each line of such an invoice states the net that belongs to it.** The cent left over from rounding always went to the first lines, whichever line it came from, so three units at 0.10 could stand on the invoice with a net of 0.31. It goes to the line with the largest fraction now, and the lines still add up to the net and the tax of the invoice.
+- **A refund on an invoice that a change to a cheaper plan reduced is credited in full.** Credit from such a change reduces the invoice once it pays for a later period. The package counted that reduction as money already refunded: on an invoice of 50.00 reduced by 20.00, a refund of 15.00 got no credit note and one of 30.00 got a note over 10.00. The books then showed too much revenue and too much tax. A chargeback that was reversed charged the customer the whole 50.00 again. The refund is credited in full now, up to what the reduction leaves of the invoice, and a reversed chargeback charges again what had been credited for it.
+
+  **Upgrade:** documents already issued stay as they are. Where a customer changed to a cheaper plan and was refunded for the same invoice later, compare its credit notes with what was refunded. The package does not complete a note that is too low on its own, because it acts on each reported refund once. The next refund of that invoice brings the missing part into its credit note. Without one, the difference has to be booked by hand.
+- **An invoice can name the days of the time zone its books are kept in.** The package keeps every moment in UTC and read the days of an invoice there. A period that begins at midnight in Berlin was therefore stated from the day before, and a change of plan on the last day of a period left no whole day, so the package could determine no tax: the invoice was issued without any, and no e-invoice could be written for it. `billing.invoices.timezone` (`BILLING_INVOICE_TIMEZONE`) names the time zone now. The service period, the day of supply, the rate valid on it and the period named for a payment taken back follow it. Without it everything is counted in UTC, as before.
+
+  **Upgrade:** an application whose books are kept in another time zone than UTC sets `BILLING_INVOICE_TIMEZONE`, for Germany to `Europe/Berlin`. Invoices already issued stay as they are, so an invoice for such a change of plan that states no tax keeps stating none.
+- **A credit note states the service period of the invoice it reduces.** So does the correction of an invoice that a change to a cheaper plan reduced. Both left it out, so neither said which period became cheaper.
+
+  **Upgrade:** nothing to do.
+- **A charge that is tried again names the days it bills.** Where a subscription is billed in advance, its charge fails and it is then canceled to a day inside the period, the next attempt charges the days up to that day only. The order and the invoice still named the whole period. Both name the days that were charged now.
+
+  **Upgrade:** nothing to do. Invoices already issued stay as they are.
+- **Taking a cancellation back leaves the next collection on its day.** `resume()` moved the next run to the end of the period, whatever was planned. A direct debit announced to the customer was then not drawn on the day the notice named, and the next attempt of a subscription in arrears waited until the period ended. A planned run now stays where it is, and a subscription in arrears whose attempts are used up gets no new one.
+
+  **Upgrade:** nothing to do.
+- **Canceling to a day inside the period leaves an earlier collection on its day.** `cancelAt()` moved the next run to the day the subscription ends, whatever was planned. A direct debit already announced to the customer waited until then, and so did the next attempt of a subscription in arrears. One whose attempts were used up was tried once more. An earlier run now stays where it is, and in arrears the schedule stays as it was. Where the shorter period costs less than the notice named, the run announces the new amount on that day and draws it after the notice period.
+
+  **Upgrade:** nothing to do.
+- **A direct debit the bank returned keeps the code of the bank.** The engine recorded `charge_refused` for every return the webhook reported, so the log named no reason such as `AM04`.
+- **`sqlens:predeploy` no longer stops an application at a migration of billing whose `down()` is empty on purpose.** 14 migrations have such a `down()`, because rolling them back could restore nothing or would damage what is stored. An application that checks from level 4 on reported them as `GEN.L4.DOWN_MISSING` and did not deploy. Each of them now gives its reason in `#[SqlensIgnore]`, which SQLens reads and reports as accepted. What the migrations do is unchanged.
+- **A subclass configured under `billing.models` keeps the rules of the model when it declares `booted()`.** Laravel calls the `booted()` of the concrete class alone, so a subclass of `InvoiceRecord`, `ReportingFiling`, `ReportingFindingAcknowledgement`, `CancellationDeclaration` or `WithdrawalDeclaration` whose `booted()` did not call the parent lost the package's hooks without a message. An issued invoice could be changed, and a new one was not checked, kept no language, seller or note and announced no `InvoiceIssued`. A reporting filing, an acknowledgement or a declaration saved without its moment or its token failed at the database, and a filing that brought its own moment went unchecked. The hooks come with every subclass now. A `creating` hook that a subclass registers in `booted()` runs after the package's, so what it set on a new record for those checks to see belongs in the call that creates the record.
+
+### 🔒 Security
+
+- **An address whose domain is longer than a host name is no longer converted.** A host name has at most 253 characters. Behind the last `@`, a longer domain is left as it came, between the letter form and the ASCII form in either direction, and the cancellation button and the withdrawal function refuse such an address. That holds also where the application does not limit the length of its fields itself.
+
+  **Upgrade:** nothing to do.
+
 ## [0.80.0] - 2026-12-28
 
 ### ⚠️ Breaking
@@ -9135,7 +9187,8 @@ named — the range contained their changes without being exclusive to them, and
 - One subscription-state row per owner is enforced, and same-second out-of-order
   webhooks can no longer restore access to a canceled subscription.
 
-[Unreleased]: https://github.com/pushery/billing-for-laravel/compare/v0.80.0...HEAD
+[Unreleased]: https://github.com/pushery/billing-for-laravel/compare/v0.81.0...HEAD
+[0.81.0]: https://github.com/pushery/billing-for-laravel/compare/v0.80.0...v0.81.0
 [0.80.0]: https://github.com/pushery/billing-for-laravel/compare/v0.79.0...v0.80.0
 [0.79.0]: https://github.com/pushery/billing-for-laravel/compare/v0.78.0...v0.79.0
 [0.78.0]: https://github.com/pushery/billing-for-laravel/compare/v0.77.0...v0.78.0

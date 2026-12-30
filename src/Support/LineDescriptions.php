@@ -14,6 +14,7 @@ use Pushery\Billing\Contracts\AddonCatalog;
 use Pushery\Billing\Contracts\CycleAmountResolver;
 use Pushery\Billing\Contracts\CycleLineDescriber;
 use Pushery\Billing\Contracts\TierCatalog;
+use Pushery\Billing\Invoicing\BooksZone;
 use Pushery\Billing\Models\SubscriptionItem;
 use Pushery\Billing\ValueObjects\BillingPeriod;
 use Pushery\Billing\ValueObjects\MeteredComponent;
@@ -116,16 +117,18 @@ final readonly class LineDescriptions
         return $this->text('billing::invoice.credit_applied', [], $locale);
     }
 
-    /** A payment the payer took back, with the period it had paid where its order names one. */
+    /** A payment the payer took back, with the period it had paid, in days of the books, where its order names one. */
     public function forPaymentTakenBack(?CarbonInterface $from, ?CarbonInterface $to, string $locale): string
     {
         if (! $from instanceof CarbonInterface || ! $to instanceof CarbonInterface) {
             return $this->text('billing::invoice.payment_taken_back_no_period', [], $locale);
         }
 
+        $books = new BooksZone($this->config);
+
         return $this->text('billing::invoice.payment_taken_back', [
-            'from' => $from->copy()->settings(['locale' => $locale])->isoFormat('L'),
-            'to' => $to->copy()->settings(['locale' => $locale])->isoFormat('L'),
+            'from' => $books->dayOf($from)->settings(['locale' => $locale])->isoFormat('L'),
+            'to' => $books->dayOf($to)->settings(['locale' => $locale])->isoFormat('L'),
         ], $locale);
     }
 

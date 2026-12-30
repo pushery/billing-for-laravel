@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\Schema;
 use Pushery\SQLens\Attributes\NoSqlOnDriver;
+use Pushery\SQLens\Attributes\SqlensIgnore;
 
 /**
  * The webhook deliveries and the runs of their effects keep every moment as `timestamptz` on PostgreSQL, in
@@ -32,6 +33,7 @@ return new
 #[NoSqlOnDriver('mysql', reason: 'timestamptz is a PostgreSQL type; MySQL keeps these columns as they are')]
 #[NoSqlOnDriver('mariadb', reason: 'timestamptz is a PostgreSQL type; MariaDB keeps these columns as they are')]
 #[NoSqlOnDriver('sqlite', reason: 'timestamptz is a PostgreSQL type; SQLite keeps these columns as they are')]
+#[SqlensIgnore(['GEN.L4.DOWN_MISSING'], reason: 'In full mode the rollback of the full-mode migration turns the columns back, and in payments-only mode the moments keep their zone.')]
 class extends Migration
 {
     /**
