@@ -49,7 +49,9 @@ use RuntimeException;
  *
  * Credit more than the invoice states. A cumulative figure that exceeds the original — a provider bug, a
  * manual adjustment out of band, or an invoice reissued smaller — is capped rather than trusted. Credit
- * notes summing beyond their invoice is the one shape an auditor reads as fabricated.
+ * notes summing beyond their invoice is the one shape an auditor reads as fabricated. What an amendment has
+ * already taken off the invoice, after a change to a cheaper plan, is not there to be credited again, and it
+ * is not counted as money that went back either.
  */
 final readonly class IssueLocalCreditNote implements DedupesOnReference
 {
@@ -102,11 +104,12 @@ final readonly class IssueLocalCreditNote implements DedupesOnReference
         // The notes then sum to exactly what was refunded, which is the property an auditor reads them for,
         // and the class docblock names the alternative as the one shape that reads as fabricated.
         //
-        // Credited means what the invoice stands credited at: an invoice that charged a credited amount again after
-        // a reversed chargeback took that amount back, so a refund afterwards is money going back once more.
+        // Credited means what the invoice stands credited at for money that went back: an invoice that charged a
+        // credited amount again after a reversed chargeback took that amount back, so a refund afterwards is money
+        // going back once more. An amendment is not such money, and only limits how much can still be credited.
         $cumulative = min($event->cumulativeRefunded->minorUnits, $invoice->total_minor);
         $credit = LocalInvoiceCredit::of($invoice);
-        $credited = $cumulative - $credit->standing();
+        $credited = min($cumulative, $credit->creditableForMoneyBack()) - $credit->standing();
 
         if ($credited <= 0) {
             return;
@@ -122,18 +125,24 @@ final readonly class IssueLocalCreditNote implements DedupesOnReference
         // payment refunded in full, its chargeback reversed, and the customer refunded in full later. That is new news,
         // so the key names what had been charged again by then. A key from before any such invoice stays as it was.
         //
+        // Beside a reduction the key names the reductions as well. Up to 0.80 a reduction counted as credited already,
+        // so a note written there can state less than what went back, under the key of the cumulative figure. The
+        // missing part needs a key of its own, or the unique index would refuse it on every report of that figure.
+        //
         // It is the event the note corrects, so it is the note's `correction_key`, unique together with the invoice.
         // `provider_id` stays empty: it names a provider's own document, and this one was issued here.
         $correctionKey = sprintf('%s:credited:%d', $event->paymentReference, $cumulative)
-            .($credit->reinstated > 0 ? sprintf(':after:%d', $credit->reinstated) : '');
+            .($credit->reinstated > 0 ? sprintf(':after:%d', $credit->reinstated) : '')
+            .($credit->reduced > 0 ? sprintf(':beside:%d', $credit->reduced) : '');
 
         // No `exists()` pre-check, and its absence is the point. One stood here and became unreachable the
         // moment a note started stating the delta: a redelivery repeats a cumulative figure that has
-        // already been credited, so `$credited` is zero and the guard above returns before this line. For
-        // the pre-check to fire, a note keyed on a cumulative figure would have to exist while the notes
-        // sum to less than it — which nothing can produce, because every note this writes adds exactly the
-        // delta it was keyed on, an invoice charging a credit again changes the key (above), and the invoice
-        // row is held while that sum is read.
+        // already been credited, so `$credited` is zero or less and the guard above returns before this line.
+        // Every note this writes brings the standing amount to its cumulative figure, or to what the
+        // reductions leave of the invoice where that is less. Reductions only add up, an invoice charging a
+        // credit again changes the key (above), and the invoice row is held while the sums are read. A note
+        // that an earlier version wrote beside a reduction can state less than that. Its key names no
+        // reductions, so the note for the rest does not collide with it.
         //
         // Nothing is lost by dropping it. The delta guard sits before the number is drawn, so a redelivery
         // still burns nothing from the sequence, and the unique index on (correction_key, credited_invoice_id) is
@@ -177,6 +186,10 @@ final readonly class IssueLocalCreditNote implements DedupesOnReference
                 // carried the rate and the one-stop-shop fields alone for a while, and a credit note against
                 // a reverse-charged sale then read as a domestic one wherever it was read.
                 ...$invoice->taxPosition(),
+                // The period of the supply being reduced, so the note says which one became cheaper, and none where
+                // the invoice states none.
+                'service_period_start' => $invoice->service_period_start,
+                'service_period_end' => $invoice->service_period_end,
                 'status' => InvoiceStatus::Refunded,
                 'issued_at' => $issuedAt,
                 // The note names the parties of the invoice it reduces. The seller may have moved since, and only

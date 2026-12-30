@@ -197,15 +197,14 @@ final readonly class OrderTaxBasis
         }
 
         $archetype = $this->addons->archetypeFor($key);
+        $day = $this->books()->dayOf($processed);
         $reference = $this->placedReferenceOf($order);
-        $reference = $reference === null ? null : $this->evidence->referenceAt($reference, CarbonImmutable::parse($processed->toDateString()));
+        $reference = $reference === null ? null : $this->evidence->referenceAt($reference, $day);
         $country = $reference === null ? null : $this->places->countryFor($reference);
 
         if (! $archetype instanceof TaxArchetype || $reference === null || $country === null) {
             return null;
         }
-
-        $day = CarbonImmutable::parse($processed->toDateString());
 
         return $this->determined(
             $order,
@@ -251,7 +250,7 @@ final readonly class OrderTaxBasis
     private function dayPaid(Order $order): ?ServicePeriod
     {
         $processed = $order->processed_at;
-        $day = $processed === null ? null : CarbonImmutable::parse($processed->toDateString());
+        $day = $processed === null ? null : $this->books()->dayOf($processed);
 
         return $day instanceof CarbonImmutable ? new ServicePeriod($day, $day, $this->supplyOf($order)->gross) : null;
     }
@@ -424,8 +423,14 @@ final readonly class OrderTaxBasis
         return $days === null ? null : new ServicePeriod($days[0], $days[1], $this->supplyOf($order)->gross);
     }
 
+    /** The calendar of the books, which the days of a document are counted in. */
+    private function books(): BooksZone
+    {
+        return new BooksZone($this->config);
+    }
+
     /**
-     * The first and the last day a cycle covers, or null where it covers none.
+     * The first and the last day a cycle covers, in the days of the books, or null where it covers none.
      *
      * ## The end moves by a day, and it has to
      *
@@ -442,8 +447,9 @@ final readonly class OrderTaxBasis
             return null;
         }
 
-        $from = CarbonImmutable::parse($start->toDateString());
-        $to = CarbonImmutable::parse($end->toDateString())->subDay();
+        $books = $this->books();
+        $from = $books->dayOf($start);
+        $to = $books->dayOf($end)->subDay();
 
         if ($to->lessThan($from)) {
             return null; // a cycle that covers no whole day states no period, and inventing one would date a supply

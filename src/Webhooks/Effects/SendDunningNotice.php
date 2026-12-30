@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pushery\Billing\Webhooks\Effects;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Log;
 use Pushery\Billing\Contracts\CustomerDirectory;
 use Pushery\Billing\Contracts\DedupesOnReference;
 use Pushery\Billing\Contracts\DunningNotifier;
@@ -12,8 +13,11 @@ use Pushery\Billing\Enums\AuditSource;
 use Pushery\Billing\Enums\ToastLevel;
 use Pushery\Billing\Events\BillingDomainEvent;
 use Pushery\Billing\Events\PaymentFailed;
+use Pushery\Billing\Models\Order;
+use Pushery\Billing\Models\Subscription;
 use Pushery\Billing\Support\BillingEventLog;
 use Pushery\Billing\Support\OwnerToast;
+use Pushery\Billing\Support\WaivedOrders;
 use RuntimeException;
 
 /**
@@ -25,6 +29,9 @@ use RuntimeException;
  *
  * It dedups on the invoice, not the delivery: a provider mints a fresh event id for every retry of the
  * same failing invoice, so deduping on the event id would mail the customer once per retry.
+ *
+ * Nobody is told about the failed payment of a waived order, one `cancelNow()` ended with nothing more owed
+ * ({@see Order::isWaived()}). It is logged instead.
  */
 final readonly class SendDunningNotice implements DedupesOnReference
 {
@@ -41,6 +48,22 @@ final readonly class SendDunningNotice implements DedupesOnReference
 
         if (! $owner instanceof Model) {
             return;
+        }
+
+        $order = Order::model()::query()->where('payment_reference', $event->reference)->first();
+
+        if ($order instanceof Order) {
+            $waiver = WaivedOrders::waiverOf($order);
+
+            // `cancelNow()` ended the subscription with nothing more owed, so the customer is asked for nothing.
+            if ($waiver instanceof Subscription) {
+                Log::info('billing: no dunning notice for a payment of a subscription ended with nothing more owed', [
+                    'subscription' => $waiver->getKey(),
+                    'order' => $order->id,
+                ]);
+
+                return;
+            }
         }
 
         $this->notifier->paymentFailed($owner, $event->amount, $event->reference);

@@ -16,8 +16,9 @@ use Pushery\Billing\ValueObjects\Money;
  * no-op default; a driver that can bill a fee replaces it.
  *
  * The Mollie driver opens the fee as an order of its own ({@see LocalLateFees}), which its local engine
- * charges once a cycle of the owner has been paid. The fee is compensation rather than the price of a
- * supply, so its document states no tax.
+ * charges once a cycle of the owner has been paid, and, once such a charge has failed, also on the rungs
+ * of the dunning ladder where no subscription of the owner runs. The fee is compensation rather than the
+ * price of a supply, so its document states no tax.
  */
 interface LateFees
 {

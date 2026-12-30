@@ -74,7 +74,7 @@ final readonly class ProviderCallBudget
         foreach ($windows as $key => [$allowed, $seconds]) {
             $charged[] = $key;
 
-            if ($this->limiter->hit($key, $seconds) > $allowed) {
+            if ($this->limiter->increment($key, $seconds) > $allowed) {
                 $this->giveBack($charged);
 
                 throw new TooManyRequestsHttpException($this->limiter->availableIn($key));

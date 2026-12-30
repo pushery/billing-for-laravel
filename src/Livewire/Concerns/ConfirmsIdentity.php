@@ -46,7 +46,7 @@ trait ConfirmsIdentity
         $id = $actor->getKey();
         $key = 'billing:reconfirm:'.$actor->getMorphClass().':'.(is_scalar($id) ? (string) $id : '');
 
-        if (RateLimiter::hit($key, 300) > 5) {
+        if (RateLimiter::increment($key, 300) > 5) {
             RateLimiter::decrement($key, max(1, RateLimiter::availableIn($key)));
 
             throw ValidationException::withMessages([

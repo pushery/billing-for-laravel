@@ -6,6 +6,7 @@ use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 use Pushery\SQLens\Attributes\NoSqlOnDriver;
+use Pushery\SQLens\Attributes\SqlensIgnore;
 
 /**
  * The moments the package keeps in UTC become DATETIME on MySQL, so that they no longer pass through the session time
@@ -33,6 +34,7 @@ use Pushery\SQLens\Attributes\NoSqlOnDriver;
 return new
 #[NoSqlOnDriver('pgsql', reason: 'a TIMESTAMP and a DATETIME are the same type on PostgreSQL, so there is nothing to change')]
 #[NoSqlOnDriver('sqlite', reason: 'a TIMESTAMP and a DATETIME are the same type on SQLite, so there is nothing to change')]
+#[SqlensIgnore(['GEN.L4.DOWN_MISSING'], reason: 'Turning the columns back into TIMESTAMP would refuse or move a moment in the hour the session time zone skips in spring, and refuse one past 2038.')]
 class extends Migration
 {
     public function up(): void

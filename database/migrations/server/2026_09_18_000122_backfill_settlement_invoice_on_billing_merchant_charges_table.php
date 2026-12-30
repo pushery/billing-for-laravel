@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Pushery\SQLens\Attributes\SqlensIgnore;
 
 /**
  * Fill in the settlement link for charges that were settled one transaction at a time.
@@ -51,7 +52,9 @@ use Illuminate\Support\Facades\DB;
  * - **A charge that already has a link keeps it.** That link was written by a run that actually settled it.
  *   Ascending order plus this condition means the oldest matching document wins, which is the original.
  */
-return new class extends Migration
+return new
+#[SqlensIgnore(['GEN.L4.DOWN_MISSING'], reason: 'A backfilled link cannot be told apart from one a collective run wrote, so emptying the column would take real data with it.')]
+class extends Migration
 {
     public function up(): void
     {

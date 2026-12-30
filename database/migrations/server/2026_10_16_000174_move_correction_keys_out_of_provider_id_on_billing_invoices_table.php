@@ -6,6 +6,7 @@ use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Pushery\SQLens\Attributes\SqlensIgnore;
 
 /**
  * Moves the key of each correction issued here from `provider_id` to `correction_key`.
@@ -17,7 +18,9 @@ use Illuminate\Support\Facades\DB;
  * is the event the document corrects, which is what `correction_key` holds, unique together with the invoice it
  * corrects. Nothing else on the row changes.
  */
-return new class extends Migration
+return new
+#[SqlensIgnore(['GEN.L4.DOWN_MISSING'], reason: 'The key still guards its document where it now stands, and moving it back would make a document issued here read as one of a provider again.')]
+class extends Migration
 {
     public function up(): void
     {

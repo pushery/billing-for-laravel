@@ -17,6 +17,7 @@ use Pushery\Billing\Enums\OrderItemType;
 use Pushery\Billing\Enums\OrderStatus;
 use Pushery\Billing\Models\Concerns\Replaceable;
 use Pushery\Billing\Models\Concerns\StoresMomentsWithTheirOffset;
+use Pushery\Billing\Support\WaivedOrders;
 use Pushery\Billing\ValueObjects\Money;
 
 /**
@@ -43,6 +44,8 @@ use Pushery\Billing\ValueObjects\Money;
  * @property ?string $fallback_mandate_reference the fallback mandate the cycle was handed to
  * @property ?string $reference the order's own key, unique where set: a late fee's dunning reference, or a charge on the mandate's
  * @property ?string $chargeback_reference the chargeback that failed this cycle and still stands: the provider's id of the chargeback, or of the payment where the provider named none
+ * @property ?Carbon $retry_since since when the dunning ladder of this charge of its own runs, null where none does
+ * @property ?Carbon $retry_at when a run tries the charge again; null beside retry_since once the last rung has passed
  * @property ?Carbon $created_at
  * @property ?Carbon $updated_at when this row last moved — how a charge that has been in flight too long is spotted
  */
@@ -80,7 +83,7 @@ class Order extends Model
     protected $fillable = [
         'owner_type', 'owner_id', 'provider', 'subscription_id', 'total_minor', 'currency',
         'status', 'period_start', 'period_end', 'processed_at', 'payment_reference', 'reference',
-        'fallback_attempt', 'fallback_mandate_reference', 'chargeback_reference',
+        'fallback_attempt', 'fallback_mandate_reference', 'chargeback_reference', 'retry_since', 'retry_at',
     ];
 
     /**
@@ -105,6 +108,8 @@ class Order extends Model
         'period_start' => UtcDateTime::class,
         'period_end' => UtcDateTime::class,
         'processed_at' => UtcDateTime::class,
+        'retry_since' => UtcDateTime::class,
+        'retry_at' => UtcDateTime::class,
     ];
 
     /** @return HasMany<OrderItem, $this> */
@@ -156,16 +161,15 @@ class Order extends Model
     }
 
     /**
-     * Whether this order charges the rest of a period for a change inside it: a subscription behind it, and a
-     * proration line in it.
+     * Whether this order charges the rest of a period for a change inside it: a proration line in it.
      *
-     * Such an order names its subscription and the days it covers, as a cycle does, so this is what keeps the engine
-     * from settling it as one: settling a cycle opens the next period, and this order opens nothing.
+     * Such an order names the days it covers, as a cycle does, and its subscription for as long as that row exists, so
+     * this is what keeps the engine from settling it as one: settling a cycle opens the next period, and this order
+     * opens nothing.
      */
     public function isProration(): bool
     {
-        return $this->subscription_id !== null
-            && $this->items()->where('type', OrderItemType::Proration)->exists();
+        return $this->items()->where('type', OrderItemType::Proration)->exists();
     }
 
     /**
@@ -179,6 +183,43 @@ class Order extends Model
         return $this->subscription_id === null
             && $this->reference !== null
             && str_starts_with($this->reference, self::CHARGE_ON_THE_MANDATE);
+    }
+
+    /**
+     * Whether nothing is owed for this order any more, because `cancelNow()` ended its subscription after it was
+     * written.
+     *
+     * An application with a listener of its own on `PaymentFailed` asks this before it turns to the customer: a waived
+     * order is none of their concern any more. It answers for a charge that names no `subscription_id` as well: a
+     * chargeback opened again, a late fee, default interest and the lump sum. The answer is about what is still owed,
+     * so it is true for an order paid before the subscription ended, too.
+     */
+    public function isWaived(): bool
+    {
+        return WaivedOrders::waiverOf($this) instanceof Subscription;
+    }
+
+    /**
+     * Whether a subscription of this order's owner at its provider still runs: one in {@see Subscription::COLLECTED_STATES},
+     * other than one the next run only ends, which has nothing scheduled and an end that has come.
+     *
+     * A charge of its own waits for the next cycle such a subscription pays. Where none runs, that cycle never comes, and the
+     * engine tries the charge again on the rungs of the dunning ladder.
+     *
+     * @internal
+     */
+    public function ownerHasARunningSubscription(): bool
+    {
+        return Subscription::model()::query()
+            ->where('owner_type', $this->owner_type)
+            ->where('owner_id', $this->owner_id)
+            ->where('provider', $this->provider)
+            ->whereIn('status', Subscription::COLLECTED_STATES)
+            ->where(static fn (Builder $running): Builder => $running
+                ->whereNotNull('scheduled_processing_at')
+                ->orWhereNull('ends_at')
+                ->orWhere('ends_at', '>', Carbon::now()->utc()))
+            ->exists();
     }
 
     /**

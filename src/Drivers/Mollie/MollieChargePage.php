@@ -24,8 +24,8 @@ use Throwable;
  * mandate. The order is claimed for the page before the payment exists, in one statement that only an open order
  * passes, and it carries the payment's id from then on. That is the state of a charge on the mandate whose payment is
  * in flight, and the engine settles it from the payment's webhook the same way: paid, documented and announced once, or
- * open again where the payment failed, was canceled or expired. The owner's next paid cycle collects open charges
- * alone, so it leaves a charge to the page that holds it.
+ * open again where the payment failed, was canceled or expired. The owner's next paid cycle and the rungs of the
+ * dunning ladder collect open charges alone, so both leave a charge to the page that holds it.
  */
 final readonly class MollieChargePage implements PaysAChargeOnAPage
 {

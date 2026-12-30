@@ -6,6 +6,7 @@ use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 use Pushery\SQLens\Attributes\NoSqlOnDriver;
+use Pushery\SQLens\Attributes\SqlensIgnore;
 
 /**
  * A kept document keeps all of its bytes on MySQL as well.
@@ -22,6 +23,7 @@ use Pushery\SQLens\Attributes\NoSqlOnDriver;
 return new
 #[NoSqlOnDriver('pgsql', reason: 'PostgreSQL stores text without a limit, so there is nothing to widen')]
 #[NoSqlOnDriver('sqlite', reason: 'SQLite stores text without a limit, so there is nothing to widen')]
+#[SqlensIgnore(['GEN.L4.DOWN_MISSING'], reason: 'Narrowing the column again would refuse or cut the documents it may now hold, which are records the law asks to be kept as they were.')]
 class extends Migration
 {
     public function up(): void

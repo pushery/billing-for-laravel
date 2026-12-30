@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
+use Pushery\SQLens\Attributes\SqlensIgnore;
 
 /**
  * The dates that are set years ahead become DATETIME, which on MySQL reaches the year 9999 where a TIMESTAMP ends at
@@ -25,7 +26,9 @@ use Illuminate\Support\Facades\Schema;
  *
  * Server-only.
  */
-return new class extends Migration
+return new
+#[SqlensIgnore(['GEN.L4.DOWN_MISSING'], reason: 'Narrowing the columns again would refuse a date past 2038 in strict mode and turn it into a zero date without it.')]
+class extends Migration
 {
     public function up(): void
     {

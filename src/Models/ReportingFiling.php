@@ -10,9 +10,9 @@ use Illuminate\Support\Carbon;
 use Override;
 use Pushery\Billing\Casts\UtcDateTime;
 use Pushery\Billing\Models\Concerns\AppendOnly;
+use Pushery\Billing\Models\Concerns\ChecksWhatAFilingCorrects;
 use Pushery\Billing\Models\Concerns\Replaceable;
 use Pushery\Billing\Models\Concerns\StoresMomentsWithTheirOffset;
-use RuntimeException;
 
 /**
  * One filing of one produced reporting record: what went out, when, by whom, and what it corrects.
@@ -60,6 +60,7 @@ use RuntimeException;
 class ReportingFiling extends Model
 {
     use AppendOnly;
+    use ChecksWhatAFilingCorrects;
     use Replaceable;
     use StoresMomentsWithTheirOffset;
 
@@ -104,36 +105,6 @@ class ReportingFiling extends Model
     public function isFirstFiling(): bool
     {
         return $this->correction_sequence === 0;
-    }
-
-    #[Override]
-    protected static function booted(): void
-    {
-        self::creating(static function (self $filing): void {
-            $filing->filed_at ??= Carbon::now();
-
-            // The sequence and the reference state the same thing, and a row where they disagree is the one
-            // shape this table exists to forbid. A correction that names nothing is a second first report,
-            // whatever the sequence number on it says; a first filing that names a predecessor claims to
-            // correct something while occupying the slot of the original.
-            $names = $filing->corrects_filing_id !== null;
-
-            if ($filing->isFirstFiling() && $names) {
-                throw new RuntimeException(
-                    'A first filing corrects nothing, so it cannot name a filing it corrects. File it as a '
-                    .'correction — sequence 1 or higher — if that is what it is.'
-                );
-            }
-
-            if (! $filing->isFirstFiling() && ! $names) {
-                throw new RuntimeException(
-                    'A correction must name the filing it corrects. A correction run without a reference to '
-                    .'what it corrects is a second first report, and reporting a period twice is the '
-                    .'direction that gets sanctioned.'
-                );
-            }
-        });
-
     }
 
     #[Override]

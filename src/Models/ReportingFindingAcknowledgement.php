@@ -10,6 +10,7 @@ use Override;
 use Pushery\Billing\Marketplace\ReportingPlausibilityGate;
 use Pushery\Billing\Models\Concerns\AppendOnly;
 use Pushery\Billing\Models\Concerns\Replaceable;
+use Pushery\Billing\Models\Concerns\StampsItsAcknowledgement;
 use Pushery\Billing\Models\Concerns\StoresMomentsWithTheirOffset;
 
 /**
@@ -50,6 +51,7 @@ class ReportingFindingAcknowledgement extends Model
 {
     use AppendOnly;
     use Replaceable;
+    use StampsItsAcknowledgement;
     use StoresMomentsWithTheirOffset;
 
     protected $table = 'billing_reporting_acknowledgements';
@@ -64,15 +66,6 @@ class ReportingFindingAcknowledgement extends Model
         'period_year' => 'integer',
         'acknowledged_at' => 'immutable_datetime',
     ];
-
-    #[Override]
-    protected static function booted(): void
-    {
-        self::creating(static function (self $acknowledgement): void {
-            $acknowledgement->acknowledged_at ??= CarbonImmutable::now();
-        });
-
-    }
 
     #[Override]
     protected static function appendOnlyUpdateRefusal(array $columns): string

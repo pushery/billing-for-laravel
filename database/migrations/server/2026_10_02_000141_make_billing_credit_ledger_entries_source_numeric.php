@@ -7,6 +7,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Pushery\Billing\Support\TableLookup;
+use Pushery\SQLens\Attributes\SqlensIgnore;
 
 /**
  * The cause of a credit movement names a row of this package, keyed by an integer, on every installation.
@@ -23,7 +24,9 @@ use Pushery\Billing\Support\TableLookup;
  * read as the numbers they are. The rollback leaves the integer column in place: it is the type the column
  * always meant, and a uuid column for this cause is the defect, not a state to return to.
  */
-return new class extends Migration
+return new
+#[SqlensIgnore(['GEN.L4.DOWN_MISSING'], reason: 'The integer column is the type this cause always meant, and a uuid column for it is the defect rather than a state to return to.')]
+class extends Migration
 {
     public function up(): void
     {

@@ -193,6 +193,10 @@ final readonly class ProrationCreditCorrectionIssuer
                 // about a question that was settled when the original was issued. All of it, from the one
                 // list that names it, not the three columns the revenue account happened to need.
                 ...$original->taxPosition(),
+                // The period of the supply being reduced, so the correction says which one became cheaper, and none
+                // where the invoice states none.
+                'service_period_start' => $original->service_period_start,
+                'service_period_end' => $original->service_period_end,
                 'status' => InvoiceStatus::Refunded,
                 'issued_at' => $issuedAt,
                 // The correction names the parties of the invoice it reduces. The seller may have moved since, and

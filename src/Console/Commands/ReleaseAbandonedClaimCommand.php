@@ -8,8 +8,10 @@ use Illuminate\Console\Command;
 use Illuminate\Console\ConfirmableTrait;
 use Pushery\Billing\Enums\OrderStatus;
 use Pushery\Billing\Models\Order;
+use Pushery\Billing\Models\Subscription;
 use Pushery\Billing\Support\BillingManager;
 use Pushery\Billing\Support\LocalBillingEngine;
+use Pushery\Billing\Support\WaivedOrders;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 
@@ -37,12 +39,13 @@ use Symfony\Component\Console\Formatter\OutputFormatter;
  *
  * ## It does not charge anything
  *
- * It returns the credit the abandoned attempt spent and puts the order in the state an ordinary refusal
- * leaves it in. For a cycle, the next scheduled run reopens it, reprices it and collects it — through the same
- * order, so the charge carries the idempotency key the abandoned attempt used rather than a fresh one. A direct
- * debit is announced first and drawn on the day its notice allows. A charge of its own, such as a late fee or a
- * charge on the mandate, is open again. A run draws it on the day an unused notice of its debit allows, and
- * otherwise it waits for the owner's next paid cycle.
+ * It returns the credit the abandoned attempt spent and puts the order in the state an ordinary refusal leaves it in.
+ * The next scheduled run collects a cycle again under the same order, so under the idempotency key of the abandoned
+ * attempt and a direct debit after its notice, but no run does where the subscription has ended, is gone, is paused or is
+ * only ended by that run. A charge of its own, such as a late fee or a charge on the mandate, is open again, and while a
+ * subscription of its owner runs, it waits for the day of an unused notice or for the next paid cycle. Where none runs, a
+ * run tries it again from the day its dunning ladder or an announced debit names, and no run draws it once the ladder has
+ * run out. A cycle or a charge of a subscription that was ended with nothing more owed is closed instead.
  */
 #[AsCommand(name: 'billing:release-claim')]
 final class ReleaseAbandonedClaimCommand extends Command
@@ -100,14 +103,46 @@ final class ReleaseAbandonedClaimCommand extends Command
             return self::FAILURE;
         }
 
-        // The engine wrote the status on its own copy of the row. Open is a charge of its own, failed is a cycle.
-        $next = $order->refresh()->status === OrderStatus::Open
-            ? 'the charge is open again. A run draws it on the day an unused notice of its debit allows, and otherwise it waits for the owner\'s next paid cycle.'
-            : 'the next scheduled run reprices this cycle and collects it under the same order. A direct debit is announced first and drawn on the day its notice allows.';
+        // The engine wrote the status on its own copy of the row. Open is a charge of its own, failed is a cycle, and
+        // either is closed where its subscription was ended with nothing more owed.
+        $next = match (true) {
+            WaivedOrders::waiverOf($order->refresh()) instanceof Subscription => 'it is closed, because its subscription was ended with nothing more owed.',
+            $order->status === OrderStatus::Open => $this->whatHappensToTheCharge($order),
+            default => $this->whatHappensToTheCycle($order),
+        };
 
         $this->components->info(OutputFormatter::escape("Released the claim on order {$order->id}. Nothing was charged: {$next}"));
 
         return self::SUCCESS;
+    }
+
+    /** What becomes of a released charge of its own, which is open again. */
+    private function whatHappensToTheCharge(Order $order): string
+    {
+        if ($order->ownerHasARunningSubscription()) {
+            return 'the charge is open again. A run draws it on the day an unused notice of its debit allows, and otherwise it waits for the owner\'s next paid cycle.';
+        }
+
+        if ($order->retry_at === null) {
+            return 'the charge is open again, and no run draws it: no subscription of the owner runs, and its dunning ladder has run out. It waits for the next cycle the owner pays.';
+        }
+
+        return "the charge is open again. No subscription of the owner runs, so a run tries it again from {$order->retry_at->utc()->toDateString()} on, or on an earlier day that an unused notice of its debit names.";
+    }
+
+    /** What becomes of a released cycle: a run collects it only where its subscription is one a run bills. */
+    private function whatHappensToTheCycle(Order $order): string
+    {
+        $subscription = $order->subscription;
+
+        if ($subscription instanceof Subscription && in_array($subscription->status, Subscription::COLLECTED_STATES, true)
+            && ! $subscription->isOnlyEndedByTheNextRun()) {
+            return 'the next scheduled run reprices this cycle and collects it under the same order. A direct debit is announced first and drawn on the day its notice allows.';
+        }
+
+        return $subscription?->paused() === true
+            ? 'any credit it had spent is back, the subscription is paused, and no run collects this cycle while it is.'
+            : 'any credit it had spent is back, the subscription has ended, and no run collects this cycle.';
     }
 
     /**
@@ -118,6 +153,11 @@ final class ReleaseAbandonedClaimCommand extends Command
      */
     private function whyNot(Order $order): string
     {
+        if ($order->status === OrderStatus::Failed && WaivedOrders::waiverOf($order) instanceof Subscription) {
+            return "Order {$order->id} is failed, not a claim in progress. It is closed, because its subscription was ended "
+                .'with nothing more owed.';
+        }
+
         if ($order->payment_reference !== null) {
             return "Order {$order->id} reached the provider (payment {$order->payment_reference}). It is held, "
                 .'not stranded: its webhook is what settles it, and releasing it would put a live payment back '

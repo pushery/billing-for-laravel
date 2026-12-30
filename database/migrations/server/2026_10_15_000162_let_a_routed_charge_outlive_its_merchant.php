@@ -6,6 +6,7 @@ use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 use Pushery\Billing\Support\BillingSchema;
+use Pushery\SQLens\Attributes\SqlensIgnore;
 
 /**
  * A routed charge outlives the merchant it names, as the table that created it already says it must.
@@ -22,7 +23,9 @@ use Pushery\Billing\Support\BillingSchema;
  *
  * Server-only.
  */
-return new class extends Migration
+return new
+#[SqlensIgnore(['GEN.L4.DOWN_MISSING'], reason: 'Once a merchant has been erased, a kept charge names none, and NOT NULL would fail on exactly those rows.')]
+class extends Migration
 {
     public function up(): void
     {

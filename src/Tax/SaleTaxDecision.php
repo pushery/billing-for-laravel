@@ -195,7 +195,7 @@ final readonly class SaleTaxDecision
      * The calculator answers with an amount and never with a rate, so the rate is asked for on an amount large
      * enough that rounding cannot move it: on a hundred thousand of the currency, a rate carried to two decimals
      * of a percent comes out exact. A regime that does not scale with the amount gives a rate that holds for the
-     * probe alone, the same assumption the split of a gross price already makes.
+     * probe alone, which is why the split of a gross price checks the rate against the net it gives.
      */
     private function appliedRateBpsFor(TaxContext $context, string $currency): int
     {
@@ -213,10 +213,19 @@ final readonly class SaleTaxDecision
      *
      * ## Why the rate is read back rather than looked up
      *
-     * There is no rate table to consult here. `rateBps` on the facts is derived — the calculator is asked
-     * for an amount and the rate is the quotient. So the rate for this sale is obtained the only way it can
-     * be: ask the calculator once, on the gross, purely to learn the slope; then split the real gross at
-     * that slope. The probe's tax is discarded — it answers a question about the wrong amount.
+     * There is no rate table to consult here: the calculator answers with an amount and never with a rate. So the
+     * calculator is asked once, on the gross, as a probe. The probe's tax is discarded, as it answers a question
+     * about the wrong amount, but it says two things: whether this sale is taxed at all, and at which rate. The
+     * rate is `appliedRateBps`, asked on an amount large enough that rounding cannot move it, and the gross is
+     * split at that rate.
+     *
+     * Not at `rateBps` of the probe, which is the quotient of an already rounded tax and the gross: 19 % on 71.76
+     * is 13.63 of tax and reads back as 18.99 %, and split at that rate the sale states a cent less tax than the
+     * law asks for. Below about a hundred euro that happens to roughly one gross in seven.
+     *
+     * The quotient still has one use. A regime whose rate depends on the amount answers the large amount with a
+     * rate this sale was not taxed at, and no net it gives agrees with the regime. There the gross is split at the
+     * probe's quotient, the rate of an amount the size of the sale, and checked the same way.
      *
      * ## What is preserved, and what is checked
      *
@@ -226,8 +235,8 @@ final readonly class SaleTaxDecision
      *
      * What is then checked is whether the regime agrees: charged on the resulting net, does it produce the
      * tax the split implies? One minor unit of slack is allowed, because some totals genuinely have no exact
-     * inverse in whole cents. Anything wider means the rate does not scale with the amount, and the whole
-     * approach is void for that regime — so it refuses rather than shipping a number that looks right.
+     * inverse in whole cents. Anything wider at both rates means the rate does not scale with the amount, and the
+     * whole approach is void for that regime — so it refuses rather than shipping a number that looks right.
      *
      * @param  Money  $gross  what the buyer chose to pay, tax included
      * @param  TaxArchetype|null  $soldAlongside  what a delegating archetype was paid on
@@ -244,30 +253,34 @@ final readonly class SaleTaxDecision
         ?string $soldAt = null,
         bool $belowDistanceSaleThreshold = false,
     ): SaleTaxFacts {
-        // The probe. Its own tax is meaningless — it is the tax on a number nobody is paying — but the rate
-        // it carries is the regime's slope for this buyer and this product, which is the one thing needed.
-        $slope = $this->decide($archetype, $gross, $buyer, $period, $paidOn, $soldAlongside, $soldAt, $belowDistanceSaleThreshold)->rateBps;
+        // The probe. Its own tax is meaningless — it is the tax on a number nobody is paying — but it says whether
+        // the regime taxes this buyer and this product at all, and at which rate.
+        $probe = $this->decide($archetype, $gross, $buyer, $period, $paidOn, $soldAlongside, $soldAt, $belowDistanceSaleThreshold);
 
-        // Nothing to strip out: an exempt, reverse-charged or untaxed sale has a net equal to its total, and
-        // `baseFromMarkup(0)` would say the same thing at more cost.
-        if ($slope === 0) {
-            return $this->decide($archetype, $gross, $buyer, $period, $paidOn, $soldAlongside, $soldAt, $belowDistanceSaleThreshold);
+        // Nothing to strip out: an exempt, reverse-charged or untaxed sale, and one so small that its tax rounds
+        // to nothing, has a net equal to its total.
+        if ($probe->tax->isZero()) {
+            return $probe;
         }
 
-        [$net, $impliedTax] = $gross->baseFromMarkup($slope);
+        // The statutory rate first, and the probe's quotient where the regime does not agree with it.
+        foreach ([$probe->appliedRateBps, $probe->rateBps] as $rateBps) {
+            [$net, $impliedTax] = $gross->baseFromMarkup($rateBps);
 
-        $facts = $this->decide($archetype, $net, $buyer, $period, $paidOn, $soldAlongside, $soldAt, $belowDistanceSaleThreshold);
+            $facts = $this->decide($archetype, $net, $buyer, $period, $paidOn, $soldAlongside, $soldAt, $belowDistanceSaleThreshold);
 
-        // The one-cent tolerance is a property of inverting a rounded function, not a defect: for some
-        // totals no whole-cent net reproduces them exactly. A wider gap is a statement about the regime —
-        // that its rate is not linear in the amount — and then no net answers this question at all.
-        if (abs($facts->tax->minorUnits - $impliedTax->minorUnits) > 1) {
-            throw new GrossPriceNotSplittable($gross, $slope, $impliedTax, $facts->tax);
+            // The one-cent tolerance is a property of inverting a rounded function, not a defect: for some
+            // totals no whole-cent net reproduces them exactly.
+            if (abs($facts->tax->minorUnits - $impliedTax->minorUnits) <= 1) {
+                // The split's tax is what travels on, not the recomputed one. They differ by at most that cent,
+                // and only one of the two adds back up to what the fan actually paid.
+                return $facts->withTax($impliedTax);
+            }
         }
 
-        // The split's tax is what travels on, not the recomputed one. They differ by at most that cent, and
-        // only one of the two adds back up to what the fan actually paid.
-        return $facts->withTax($impliedTax);
+        // A wider gap at both rates is a statement about the regime — that its rate is not linear in the amount —
+        // and then no net answers this question at all.
+        throw new GrossPriceNotSplittable($gross, $rateBps, $impliedTax, $facts->tax);
     }
 
     /**

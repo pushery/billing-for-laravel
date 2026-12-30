@@ -40,11 +40,13 @@ use Pushery\Billing\Enums\OrderItemType;
 use Pushery\Billing\Enums\OrderStatus;
 use Pushery\Billing\Enums\SubscriptionState;
 use Pushery\Billing\Enums\TaxArchetype;
+use Pushery\Billing\Events\ChargeLeftOpen;
 use Pushery\Billing\Events\ChargeOnTheMandatePaid;
 use Pushery\Billing\Events\FallbackPaymentMethodCharged;
 use Pushery\Billing\Events\PaymentFailed;
 use Pushery\Billing\Events\PaymentSucceeded;
 use Pushery\Billing\Events\PeriodPaidTwice;
+use Pushery\Billing\Invoicing\BooksZone;
 use Pushery\Billing\Invoicing\OrderInvoiceIssuer;
 use Pushery\Billing\Invoicing\OrderTaxBasis;
 use Pushery\Billing\Invoicing\ProratedTermRefund;
@@ -58,6 +60,7 @@ use Pushery\Billing\Models\PaymentMandate;
 use Pushery\Billing\Models\Subscription;
 use Pushery\Billing\PriceChanges\PriceChanges;
 use Pushery\Billing\ValueObjects\ChargeNarrative;
+use Pushery\Billing\ValueObjects\ChargeResult;
 use Pushery\Billing\ValueObjects\CreditSource;
 use Pushery\Billing\ValueObjects\DriverCapabilities;
 use Pushery\Billing\ValueObjects\MandateCharge;
@@ -129,6 +132,14 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      * known by its reference instead ({@see self::ofTheirOwn()}).
      */
     private const array CHARGES_OF_THEIR_OWN = [OrderItemType::LateFee, OrderItemType::LateInterest, OrderItemType::Proration, OrderItemType::Chargeback];
+
+    /** The columns of a subscription a cycle is priced and dated from, and the run that collects it. */
+    private const array PRICED_FROM = [
+        'status', 'tier_key', 'billing_interval', 'current_period_start', 'current_period_end', 'ends_at',
+        'seat_quantity', 'seat_quantity_since', 'seat_days_accrued', 'tier_adjustment_accrued',
+        'started_at', 'trial_ends_at', 'monthly_terms_at', 'customer_type', 'scheduled_tier_key', 'scheduled_swap_at',
+        'scheduled_processing_at',
+    ];
 
     public function __construct(
         private string $provider,
@@ -240,15 +251,25 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             ->dueForProcessing($moment)
             ->lazyById();
 
-        foreach ($due as $subscription) {
+        foreach ($due as $listed) {
             try {
-                $this->processCycle($subscription, $moment);
+                // Read again just before it is processed: the page was listed before the charges ahead of this one,
+                // and meanwhile the subscription may have ended, with `cancelNow()` for one, and is then left alone.
+                $subscription = Subscription::model()::query()
+                    ->where('provider', $this->provider)
+                    ->dueForProcessing($moment)
+                    ->whereKey($listed->getKey())
+                    ->first();
+
+                if ($subscription instanceof Subscription) {
+                    $this->processCycle($subscription, $moment);
+                }
             } catch (Throwable $failure) {
                 // Logged and skipped, never rethrown. The alternative is a run that stops here, and the
                 // subscribers after this one are then not billed at all — silently, because the exception
                 // reads as "the command failed" rather than as "nineteen people were not charged".
                 Log::error('billing: a due cycle could not be processed', [
-                    'subscription' => $subscription->getKey(),
+                    'subscription' => $listed->getKey(),
                     'provider' => $this->provider,
                     'reason' => $failure->getMessage(),
                 ]);
@@ -258,6 +279,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         $this->endLapsedCancellations($moment);
         $this->announceUpcomingDirectDebits($moment);
         $this->collectAnnouncedCharges($moment);
+        $this->retryOpenCharges($moment);
     }
 
     /**
@@ -463,15 +485,20 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             ->where('provider', $this->provider)
             ->whereIn('status', Subscription::COLLECTED_STATES)
             ->where('scheduled_processing_at', '>', $now)
-            ->where('scheduled_processing_at', '<=', $now->copy()->addDays($this->notices->longestDays())->endOfDay())
-            ->lazyById();
+            ->where('scheduled_processing_at', '<=', $now->copy()->addDays($this->notices->longestDays())->endOfDay());
 
-        foreach ($upcoming as $subscription) {
+        foreach ((clone $upcoming)->lazyById() as $listed) {
             try {
-                $this->announceAhead($subscription, $now);
+                // Read again just before it is announced: the announcements ahead of this one take a while, and
+                // meanwhile the subscription may have ended, with `cancelNow()` for one.
+                $subscription = (clone $upcoming)->whereKey($listed->getKey())->first();
+
+                if ($subscription instanceof Subscription) {
+                    $this->announceAhead($subscription, $now);
+                }
             } catch (Throwable $failure) {
                 Log::error('billing: an upcoming direct debit could not be announced', [
-                    'subscription' => $subscription->getKey(),
+                    'subscription' => $listed->getKey(),
                     'provider' => $this->provider,
                     'reason' => $failure->getMessage(),
                 ]);
@@ -560,7 +587,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
                 // The run may have opened the period it collects already, which scheduled the next run at that
                 // period's end. A refused message would then leave the period to that run, collected late and
                 // never announced, so the cycle stays due and the next run announces it again.
-                $subscription->update(['scheduled_processing_at' => $moment->copy()->utc()]);
+                $this->planTheNextRun($subscription, $moment);
 
                 throw $refused;
             }
@@ -579,7 +606,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             return true;
         }
 
-        $subscription->update(['scheduled_processing_at' => $notice->debit_on->copy()->startOfDay()]);
+        $this->planTheNextRun($subscription, $notice->debit_on->copy()->startOfDay());
 
         Log::info('billing: a direct debit waits for the day its notice allows', [
             'subscription' => $subscription->getKey(),
@@ -590,13 +617,14 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
     }
 
     /**
-     * Whether a charge of its own may be drawn now, as far as the notice of a direct debit decides it.
+     * Whether a charge of its own may be drawn now, as far as the notice of a direct debit decides it: true to draw it,
+     * false to wait for its day, null where the notice has nobody to go to.
      *
      * True where nothing is drawn by direct debit. Otherwise a charge that no unused notice names is announced and stays
      * open until the day that notice allows, when the run collects it ({@see self::collectAnnouncedCharges()}). A
      * notice covers one debit, so a charge whose debit the bank returned is announced again before it is drawn.
      */
-    private function chargeAnnounced(Order $charge, PaymentMandate $mandate): bool
+    private function chargeAnnounced(Order $charge, PaymentMandate $mandate): ?bool
     {
         if (! $this->notices instanceof PreNotifications || ! $this->rails instanceof CollectsDirectDebits
             || ! $this->notices->drawsDirectDebit($this->rails, $mandate) || ! $charge->total()->isPositive()) {
@@ -623,8 +651,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             );
         }
 
-        // A charge whose notice has nobody to go to stays open, as one whose day has not come does.
-        return $notice instanceof DirectDebitNotice && $this->notices->allowsOn($notice, Carbon::now());
+        return $notice instanceof DirectDebitNotice ? $this->notices->allowsOn($notice, Carbon::now()) : null;
     }
 
     /**
@@ -632,7 +659,10 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      * on the mandate, or a retry that waited for the day it was announced for.
      *
      * Only a charge whose notice is unused is collected here. A late fee nobody tried to draw yet keeps waiting for the
-     * owner's next paid cycle, as it always has, and so does a charge whose debit the bank returned.
+     * owner's next paid cycle, as it always has, and so does a charge whose debit the bank returned, until a rung of its
+     * ladder announces it again where no subscription of the owner runs ({@see self::retryOpenCharges()}). A charge whose
+     * ladder has run out is not collected here, whatever notice it still holds. One whose mandate is gone on its day is
+     * left open as any attempt without a mandate is ({@see self::collectNow()}).
      */
     private function collectAnnouncedCharges(Carbon $moment): void
     {
@@ -659,17 +689,161 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         $charges = $this->ofTheirOwn(Order::model()::query()
             ->whereIn('id', $announced)
             ->where('provider', $this->provider)
-            ->where('status', OrderStatus::Open))
+            ->where('status', OrderStatus::Open)
+            // A ladder that ran out is over: no run draws its charge, not even on a day announced for it.
+            ->where(static fn (Builder $ladder): Builder => $ladder
+                ->whereNull('retry_since')
+                ->orWhereNotNull('retry_at')))
             ->orderBy('id')
             ->get();
 
         foreach ($charges as $charge) {
-            $mandate = PaymentMandate::defaultFor($charge->owner_type, $charge->owner_id, $this->provider);
+            $this->collectNow($charge);
+        }
+    }
 
-            if ($mandate instanceof PaymentMandate && $this->chargeableOffSession($mandate)) {
-                $this->collectChargeOfItsOwn($charge, $mandate);
+    /**
+     * Try again the open charges of their own whose rung has come ({@see self::leaveOpen()}).
+     *
+     * A subscription of the owner that runs again collects them with its next paid cycle, so nothing is drawn here and
+     * their ladders start over, which gives each a fresh ladder once that subscription ends. Each charge stands in a try
+     * of its own, so one that throws does not hold up the others.
+     */
+    private function retryOpenCharges(CarbonInterface $moment): void
+    {
+        $charges = $this->ofTheirOwn(Order::model()::query()
+            ->where('provider', $this->provider)
+            ->where('status', OrderStatus::Open)
+            ->where('retry_at', '<=', $moment->copy()->utc()))
+            ->lazyById();
+
+        foreach ($charges as $charge) {
+            try {
+                // Read again, because a run that overlaps this one may have tried it since it was listed.
+                if ($charge->refresh()->retry_at?->lessThanOrEqualTo($moment) !== true) {
+                    continue;
+                }
+
+                if ($charge->ownerHasARunningSubscription()) {
+                    $charge->update($this->ladderFromNow());
+                } else {
+                    $this->collectNow($charge);
+                }
+            } catch (Throwable $failure) {
+                Log::error('billing: an open charge could not be tried again', [
+                    'order' => $charge->getKey(),
+                    'provider' => $this->provider,
+                    'reason' => $failure->getMessage(),
+                ]);
             }
         }
+    }
+
+    /**
+     * Collect a charge of its own now against the owner's default mandate, and answer why where it was not collected: the
+     * reason the provider gave, `nobody_to_notify`, or `no_usable_mandate`, each of which leaves it open.
+     */
+    private function collectNow(Order $charge): ?string
+    {
+        $mandate = PaymentMandate::defaultFor($charge->owner_type, $charge->owner_id, $this->provider);
+
+        if ($mandate instanceof PaymentMandate && $this->chargeableOffSession($mandate)) {
+            return $this->collectChargeOfItsOwn($charge, $mandate);
+        }
+
+        $this->leaveUncollected($charge, 'no_usable_mandate');
+
+        return 'no_usable_mandate';
+    }
+
+    /** Leave a charge of its own open that nothing was drawn for, where it is still open. */
+    private function leaveUncollected(Order $charge, string $reason): void
+    {
+        BillingConnection::connection()->transaction(function () use ($charge, $reason): void {
+            // Under the lock, because a payment page may hold the charge since it was read.
+            if (Order::model()::query()->whereKey($charge->getKey())->lockForUpdate()->first()?->status === OrderStatus::Open) {
+                $this->leaveOpen($charge->refresh(), $reason);
+            }
+        });
+    }
+
+    /**
+     * Leave a charge of its own open that was not collected, and keep its ladder: after the provider refused it, where
+     * the owner has no mandate that can be charged or nobody to announce a direct debit to, and where its claim was
+     * released.
+     *
+     * While a subscription of the owner runs, its next paid cycle collects the charge, and the ladder starts over from
+     * now. Without one, the ladder runs from the first failure on the rungs of `billing.dunning`, as a cycle's does, and a
+     * direct debit announced for the charge and still waiting for its day keeps it open. Once the last rung has passed and
+     * no such debit waits, {@see ChargeLeftOpen} says that the charge stays open. No mail, fee or interest of the dunning
+     * comes with it.
+     *
+     * A charge of a subscription ended with nothing more owed is closed as failed instead ({@see WaivedOrders}).
+     */
+    private function leaveOpen(Order $charge, string $reason): void
+    {
+        $waiver = WaivedOrders::waiverOf($charge);
+
+        if ($waiver instanceof Subscription) {
+            // Nothing is owed for it any more, so it is closed rather than opened again, whatever brought it here, and
+            // the credit it had spent goes back with it.
+            BillingConnection::connection()->transaction(function () use ($charge): void {
+                $this->returnSpentCreditTo($this->ownerFor($charge->owner_type, $charge->owner_id), $charge);
+                $charge->update(['status' => OrderStatus::Failed, 'processed_at' => Carbon::now()]);
+            });
+
+            Log::info('billing: a charge is closed, because its subscription was ended with nothing more owed', [
+                'subscription' => $waiver->getKey(),
+                'order' => $charge->id,
+            ]);
+
+            return;
+        }
+
+        $open = ['status' => OrderStatus::Open, 'payment_reference' => null];
+
+        if ($charge->ownerHasARunningSubscription()) {
+            $charge->update([...$open, ...$this->ladderFromNow()]);
+
+            return;
+        }
+
+        // A ladder that ran out stays run out, as where a payment page opened later expires: nothing new is said.
+        if ($charge->retry_since instanceof CarbonInterface && ! $charge->retry_at instanceof CarbonInterface) {
+            $charge->update($open);
+
+            return;
+        }
+
+        $since = $charge->retry_since ?? Carbon::now();
+        $next = $this->nextAttemptAfter($since) ?? $this->dayOfTheWaitingDebit($charge);
+
+        $charge->update([...$open, 'retry_since' => $since, 'retry_at' => $next]);
+
+        if (! $next instanceof CarbonInterface) {
+            Event::dispatch(new ChargeLeftOpen($charge, $reason));
+        }
+    }
+
+    /** The start of the day a direct debit announced for this charge still waits for, or null where none does. */
+    private function dayOfTheWaitingDebit(Order $charge): ?CarbonInterface
+    {
+        $notice = $this->notices?->waitingFor($charge);
+
+        return $notice instanceof DirectDebitNotice ? Carbon::parse($notice->debit_on->toDateString(), 'UTC') : null;
+    }
+
+    /**
+     * A ladder that starts now, as the two columns of an order hold it: empty where the ladder has no rung.
+     *
+     * @return array{retry_since: ?Carbon, retry_at: ?Carbon}
+     */
+    private function ladderFromNow(): array
+    {
+        $now = Carbon::now();
+        $next = $this->nextAttemptAfter($now);
+
+        return ['retry_since' => $next instanceof CarbonInterface ? $now : null, 'retry_at' => $next];
     }
 
     /**
@@ -808,6 +982,12 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         $drafts = $this->assembleDrafts($subscription, $plan, true);
         $total = $this->totalOf($drafts, $plan->currency);
 
+        // Pricing runs the application's own steps and can take a while, so the row is read once more before anything
+        // is announced for this cycle. The claim reads it again, under its lock.
+        if (! $this->stillAsPriced($subscription, $moment)) {
+            return;
+        }
+
         // Before the claim: a direct debit that was not announced in time is announced now and waits, and an order
         // claimed for it would sit in processing with nothing in flight.
         if (! $this->directDebitAnnounced($subscription, $total, $moment)) {
@@ -828,7 +1008,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             : PaymentMandate::defaultFor($subscription->owner_type, $subscription->owner_id, $this->provider);
 
         // Spent under the balance's own lock, and the charge derived from what actually moved — never from
-        // a figure decided earlier and debited later. A refusal gives it back ({@see self::returnCredit()}),
+        // a figure decided earlier and debited later. A refusal gives it back ({@see SpentCredit}),
         // which is the property that makes spending first safe.
         //
         // Spent before the mandate is asked for. A cycle the credit or a discount covers whole charges nothing, so it
@@ -836,6 +1016,12 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         $owner = $this->ownerOf($subscription);
         $spend = $this->spendCredit($owner, $order, $total);
         $due = $total->minus($spend);
+
+        // Asked before anything is collected from the claimed order or asked of the customer, because `cancelNow()` may
+        // have ended the subscription since the claim. Nothing is owed then, and the credit just spent goes back.
+        if ($this->closedAsWaived($subscription, $order)) {
+            return;
+        }
 
         // A trial's closing cycle costs nothing, as the days a trial covers carry no plan charge, so a zero due alone does
         // not end it as paid: without a usable mandate it ends as the card-less trial below, where it would otherwise turn
@@ -933,6 +1119,14 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         // so a further retry is announced again, whatever becomes of this one. A subscription's notices name no order.
         $this->notices?->markDrawn($order);
 
+        $narrative = $this->narrate($subscription, $order);
+
+        // Asked once more with nothing left to run before the call. The application's listeners on the order and the
+        // lookup of the customer ran since the question above, and `cancelNow()` may have run meanwhile.
+        if ($this->closedAsWaived($subscription, $order)) {
+            return;
+        }
+
         $result = $this->rails->offSessionCharge(
             $due,
             $mandate->toReference(),
@@ -941,7 +1135,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             // it already refused.
             $fallback ? $order->id.'-fallback' : (string) $order->id,
             null,
-            $this->narrate($subscription, $order),
+            $narrative,
         );
 
         if ($result->successful) {
@@ -977,9 +1171,21 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             return;
         }
 
+        // Read again, because `cancelNow()` may have ended the subscription while the provider answered. Nothing is
+        // owed for the cycle then, so no fallback is tried and nobody is dunned.
+        $waiver = WaivedOrders::waiverOf($order);
+
+        if ($waiver instanceof Subscription) {
+            // The order keeps the reference, so that the provider's report of this refusal finds it waived.
+            $order->update(['payment_reference' => $result->reference]);
+            $this->closeRefusedCycle($order, $waiver);
+
+            return;
+        }
+
         // Before recordFailure, so the balance is whole again by the time the ladder is scheduled: the
         // retry reassembles this cycle from scratch and must find the credit where the customer left it.
-        $this->returnCredit($owner, $order, $spend);
+        $this->returnSpentCreditTo($owner, $order);
 
         // A refused default hands the cycle to the owner's fallback once, before any dunning. A refused fallback ends
         // that: the ladder takes the cycle, and its retries go to the default again.
@@ -1144,22 +1350,52 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      *
      * A cycle can outlive the subscription that started it, and the credit it spent is still the customer's
      * money — so a caller holding only the order resolves the owner from the morph pair the order carries
-     * and comes in here. Written as one body rather than two that read the same line the same way: a second
-     * copy is a second early return, a second place to forget the sign, and a branch that has to be covered
-     * twice to mean anything.
+     * and comes in here. {@see SpentCredit} is the one place that gives credit back.
      */
     private function returnSpentCreditTo(?Model $owner, Order $order): void
     {
-        $line = $order->items()->where('type', OrderItemType::Credit)->first();
+        new SpentCredit($this->credit)->giveBack($owner, $order);
+    }
 
-        if (! $line instanceof OrderItem) {
-            return;
+    /**
+     * Close a cycle that is not collected and nobody is dunned for: it was refused and its subscription is gone, or the
+     * subscription was ended with nothing more owed: before the provider was asked, while it answered, or while the
+     * failure was written. The credit it spent goes back to the owner the order names. Given the subscription that waived
+     * a refused cycle, it logs that.
+     */
+    private function closeRefusedCycle(Order $order, ?Subscription $subscription): void
+    {
+        BillingConnection::connection()->transaction(function () use ($order): void {
+            $this->returnSpentCreditTo($this->ownerFor($order->owner_type, $order->owner_id), $order);
+            $order->update(['status' => OrderStatus::Failed, 'processed_at' => Carbon::now()]);
+        });
+
+        if ($subscription instanceof Subscription) {
+            Log::info('billing: a refused cycle is not collected again, because its subscription was ended with nothing more owed', [
+                'subscription' => $subscription->getKey(),
+                'order' => $order->id,
+            ]);
+        }
+    }
+
+    /**
+     * Close the claimed cycle instead of charging it where `cancelNow()` ended its subscription with nothing more owed,
+     * and say whether it did. The credit spent on it goes back.
+     */
+    private function closedAsWaived(Subscription $subscription, Order $order): bool
+    {
+        if (! WaivedOrders::waiverOf($order) instanceof Subscription) {
+            return false;
         }
 
-        // No zero guard, because a zero line cannot exist: `spendCredit()` writes one only when the spend is
-        // positive, and `returnCredit()` refuses a non-positive amount on its own. A guard here would be a
-        // branch no run can enter, which reads as protection and protects nothing.
-        $this->returnCredit($owner, $order, Money::of(abs((int) $line->total_minor), $order->currency));
+        $this->closeRefusedCycle($order, null);
+
+        Log::info('billing: a cycle is not charged, because its subscription was ended with nothing more owed', [
+            'subscription' => $subscription->getKey(),
+            'order' => $order->id,
+        ]);
+
+        return true;
     }
 
     /**
@@ -1175,22 +1411,23 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         $order = $this->cycleInFlight($paymentReference);
 
         if (! $order instanceof Order) {
-            // A refused late fee is open again for the next paid cycle, and nobody is dunned for it, as is the rest of
-            // a period whose change already took effect, and a charge on the mandate. The reference goes, so the next
-            // attempt is a charge of its own and a claim that dies before it reads as abandoned.
-            $this->chargeOfItsOwnInFlight($paymentReference)?->update(['status' => OrderStatus::Open, 'payment_reference' => null]);
+            // A refused late fee is open again, and nobody is dunned for it, as is the rest of a period whose change
+            // already took effect, and a charge on the mandate. The next paid cycle collects it, or the rungs of its ladder
+            // try it where no subscription runs. The reference goes, so the next attempt is a charge of its own and a claim
+            // that dies before it reads as abandoned.
+            $charge = $this->chargeOfItsOwnInFlight($paymentReference);
+
+            if ($charge instanceof Order) {
+                $this->leaveOpen($charge, $reason);
+            }
 
             return;
         }
 
         $subscription = Subscription::model()::query()->find($order->subscription_id);
 
-        if (! $subscription instanceof Subscription) {
-            // The subscription is gone, so nobody is dunned. The credit the cycle spent is still the
-            // customer's, and the order names them.
-            $this->returnSpentCreditTo($this->ownerFor($order->owner_type, $order->owner_id), $order);
-
-            $order->update(['status' => OrderStatus::Failed, 'processed_at' => Carbon::now()]);
+        if (! $subscription instanceof Subscription || WaivedOrders::covers($subscription, $order)) {
+            $this->closeRefusedCycle($order, $subscription);
 
             return;
         }
@@ -1224,6 +1461,9 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      * The order of a period whose whole payment came back is failed in both cases, because its money is gone. One that
      * kept part of it stays paid: the charge of its own says what is missing.
      *
+     * Where the subscription is gone, or `cancelNow()` waived the cycle ({@see WaivedOrders}), nobody is dunned and
+     * nothing is collected again: the order is failed where the whole payment came back, and nothing else changes.
+     *
      * A reference that names no collected cycle of this engine is not an error: a chargeback of an add-on, a purchase
      * or another install's payment reaches this as well, and leaves every subscription as it is.
      *
@@ -1241,10 +1481,18 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         $whole = $amount->currency === $order->currency && $amount->minorUnits >= (int) $order->total_minor;
         $subscription = Subscription::model()::query()->find($order->subscription_id);
 
-        if (! $subscription instanceof Subscription) {
-            // The subscription is gone, so nobody is dunned. The order says what happened to its money.
+        if (! $subscription instanceof Subscription || WaivedOrders::covers($subscription, $order)) {
+            // The subscription is gone, or it was ended with nothing more owed, so nobody is dunned and nothing is
+            // collected again. The order says what happened to its money.
             if ($whole) {
                 $order->update(['status' => OrderStatus::Failed, 'processed_at' => Carbon::now()]);
+            }
+
+            if ($subscription instanceof Subscription) {
+                Log::info('billing: a payment taken back is not collected again, because its subscription was ended with nothing more owed', [
+                    'subscription' => $subscription->getKey(),
+                    'order' => $order->id,
+                ]);
             }
 
             return;
@@ -1301,11 +1549,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
 
         Event::dispatch(new PaymentFailed((string) $subscription->owner_id, $amount, (string) $charge->id, ownerType: $subscription->owner_type));
 
-        $mandate = PaymentMandate::defaultFor($subscription->owner_type, $subscription->owner_id, $this->provider);
-
-        if ($mandate instanceof PaymentMandate && $this->chargeableOffSession($mandate)) {
-            $this->collectChargeOfItsOwn($charge, $mandate);
-        }
+        $this->collectNow($charge);
     }
 
     /**
@@ -1314,7 +1558,8 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      * A cycle the chargeback failed while its period ran stands paid by that payment again, with the credit it was paid
      * with spent on it again. Its subscription gets its regular next run, and leaves its arrears where nothing else keeps
      * it in them. A charge of its own that was not collected is closed as failed, because nothing is owed for it any more.
-     * The order of a cycle whose subscription is gone only stands paid again.
+     * The order of a cycle whose subscription is gone only stands paid again. For a cycle `cancelNow()` waived, the money
+     * is put right as for any reversal, and the subscription stays as `cancelNow()` left it.
      *
      * Where the cycle or the charge was collected again before the reversal, the period has been paid twice. The second
      * payment is refunded, up to the amount the reversal brought back: {@see RefundSecondPayment} asks the provider for it
@@ -1369,6 +1614,14 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
 
         if ($cycle->status === OrderStatus::Processing || ($charge instanceof Order && $charge->status === OrderStatus::Processing)) {
             return false;
+        }
+
+        // The money is put right below as for any reversal. The subscription stays as cancelNow() left it.
+        if (WaivedOrders::covers($subscription, $cycle)) {
+            Log::info('billing: a reversed chargeback of a canceled period leaves the subscription as it is', [
+                'subscription' => $subscription->getKey(),
+                'order' => $cycle->id,
+            ]);
         }
 
         $refund = BillingConnection::connection()->transaction(fn (): ?RefundSecondPayment => $charge instanceof Order
@@ -1455,7 +1708,8 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
 
         $start = $subscription->current_period_start;
 
-        if ($subscription->status !== SubscriptionState::PastDue->value
+        if (WaivedOrders::covers($subscription, $cycle)
+            || $subscription->status !== SubscriptionState::PastDue->value
             || ! $cycle->period_start instanceof CarbonInterface
             || ! $start instanceof CarbonInterface
             || ! $cycle->period_start->equalTo($start)) {
@@ -1490,7 +1744,10 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             $cycle->update(['status' => OrderStatus::Paid, 'processed_at' => Carbon::now()]);
         }
 
-        $this->endTheArrearsOfTheSubscription($subscription);
+        // A period cancelNow() ended says nothing about the arrears a new subscription in the row may have since.
+        if (! WaivedOrders::covers($subscription, $cycle)) {
+            $this->endTheArrearsOfTheSubscription($subscription);
+        }
 
         return $refund;
     }
@@ -1588,7 +1845,9 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
                 ->where('provider', $this->provider)
                 ->where('reference', 'like', $this->chargebackReferenceOf($subscription).'%')
                 ->whereIn('status', [OrderStatus::Open, OrderStatus::Processing])
-                ->exists();
+                ->get()
+                // One that cancelNow() ended is not owed, though it may still be in flight.
+                ->contains(static fn (Order $charge): bool => ! WaivedOrders::covers($subscription, $charge));
 
         if (! $owed) {
             $subscription->update(['status' => SubscriptionState::Active->value, ...self::ARREARS_CLEARED]);
@@ -1631,8 +1890,13 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      * it in. For a cycle, the next tick reopens, reprices and collects it — through the same order, so the
      * idempotency key is the one the abandoned attempt used. A direct debit is announced first and drawn on
      * the day its notice allows. A charge of its own, such as a late fee or a charge on the mandate, is open
-     * again. A run draws it on the day an unused notice of its debit allows, and otherwise it waits for the
-     * owner's next paid cycle.
+     * again. A run draws it on the day an unused notice of its debit allows, unless its ladder has run out, and
+     * otherwise it waits for the owner's next paid cycle, or for the rungs of its ladder where no subscription of
+     * the owner runs ({@see self::retryOpenCharges()}). Once that ladder has run out there, no run collects it, and it
+     * waits for the next cycle the owner pays.
+     *
+     * A claim of a subscription ended with nothing more owed ({@see WaivedOrders}) is released and closed: its cycle
+     * stays failed, and its charge of its own is failed rather than open again.
      *
      * No `PaymentFailed` is dispatched, and that is not an omission. Nothing failed on the customer's side;
      * telling them their payment was refused would be a false statement about their bank, and the dunning
@@ -1668,22 +1932,24 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
                 : $this->returnSpentCreditTo($this->ownerFor($locked->owner_type, $locked->owner_id), $locked);
 
             // A late fee goes back to open rather than to failed: failed is where a cycle waits for its retry, and
-            // a fee is retried by being open when the next cycle is paid. So are the rest of a period charged for a
-            // change inside it, a chargeback collected again and a charge on the mandate: as a failed order nothing would
-            // ever charge them.
+            // a fee is retried by being open when the next cycle is paid, or on its ladder where no subscription runs. So
+            // are the rest of a period charged for a change inside it, a chargeback collected again and a charge on the
+            // mandate: as a failed order nothing would ever charge them.
             //
             // An abandoned charge of the fallback is due again as the fallback, so it is charged against the same
             // mandate under the same key. A provider remembers a key only for a while (an hour at Mollie), and a claim
             // is released only after six hours, so a payment the dead attempt may have created does not collapse onto
             // this one: it is a second payment, which is why the operator checks the provider before releasing. A card
             // is charged on the next tick, a direct debit is announced again first.
-            $locked->update($locked->isLateFee() || $locked->isLateInterest() || $locked->isProration() || $locked->isChargeback() || $locked->isChargeOnTheMandate()
-                ? ['status' => OrderStatus::Open]
-                : [
+            if ($locked->isLateFee() || $locked->isLateInterest() || $locked->isProration() || $locked->isChargeback() || $locked->isChargeOnTheMandate()) {
+                $this->leaveOpen($locked, 'claim_released');
+            } else {
+                $locked->update([
                     'status' => OrderStatus::Failed,
                     'processed_at' => Carbon::now(),
                     ...($locked->fallback_attempt === FallbackAttempt::Made ? ['fallback_attempt' => FallbackAttempt::Due] : []),
                 ]);
+            }
 
             return true;
         });
@@ -1691,7 +1957,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         if ($released) {
             // Logged after the commit rather than inside it: a line stating that a claim was released,
             // written by a transaction that then rolled back, is a record of something that did not happen.
-            Log::warning('billing: an abandoned claim was released and the cycle is billable again', [
+            Log::warning('billing: an abandoned claim was released', [
                 'order' => $order->getKey(),
             ]);
         }
@@ -1709,8 +1975,9 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      * that is rolled back leaves no charge behind.
      *
      * A charge the provider refuses, or one with no usable mandate, does not undo the change: the order stays open and
-     * is collected after the owner's next paid cycle, as a late fee is. A bank debit still to be confirmed is settled
-     * or refused by the webhook, which sends a refused one back to open the same way.
+     * is collected after the owner's next paid cycle, as a late fee is, and where no subscription of the owner runs any
+     * more it is tried again on the rungs of the dunning ladder. A bank debit still to be confirmed is settled or refused
+     * by the webhook, which sends a refused one back to open the same way.
      *
      * `$planKey` names the tier the charge is for, and is kept on its line as `metadata.plan_key`.
      */
@@ -1750,12 +2017,8 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             return;
         }
 
-        BillingConnection::connection()->afterCommit(function () use ($subscription, $order): void {
-            $mandate = PaymentMandate::defaultFor($subscription->owner_type, $subscription->owner_id, $this->provider);
-
-            if ($mandate instanceof PaymentMandate && $this->chargeableOffSession($mandate)) {
-                $this->collectChargeOfItsOwn($order, $mandate);
-            }
+        BillingConnection::connection()->afterCommit(function () use ($order): void {
+            $this->collectNow($order);
         });
     }
 
@@ -1770,7 +2033,9 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      * Collected as the rest of a period is: the owner's credit first, then the default mandate once the order is
      * committed, announced first where that mandate draws a direct debit. Inside a transaction the charge therefore
      * waits for the commit, and a rollback leaves nothing charged. A refusal or a missing mandate leaves the order
-     * open, it is collected after the owner's next paid cycle, and nobody is dunned for it.
+     * open, it is collected after the owner's next paid cycle, and nobody is dunned for it. Where no subscription of the
+     * owner runs, it is tried again on the rungs of the dunning ladder, and {@see ChargeLeftOpen} says once the last one
+     * has passed.
      *
      * Every line keeps what it supplies in its metadata, which is what the document of the order is taxed as.
      *
@@ -1789,9 +2054,11 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         }
 
         // Days rather than moments, read as the caller wrote them: a document states the period of a supply in days,
-        // and midnight in the caller's time zone is the evening before in UTC, which would date it a day early.
-        $start = $from instanceof DateTimeInterface ? Carbon::parse($from->format('Y-m-d'), 'UTC') : null;
-        $end = $until instanceof DateTimeInterface ? Carbon::parse($until->format('Y-m-d'), 'UTC') : null;
+        // and midnight in the caller's time zone is the evening before in UTC, which would date it a day early. Each
+        // is kept as its midnight in the books, so the document counts it as the same day.
+        $books = new BooksZone($this->config);
+        $start = $from instanceof DateTimeInterface ? Carbon::instance($books->midnightOf($from)) : null;
+        $end = $until instanceof DateTimeInterface ? Carbon::instance($books->midnightOf($until)) : null;
 
         if ((! $start instanceof Carbon) !== (! $end instanceof Carbon) || ($start instanceof Carbon && $end instanceof Carbon && $end->lessThanOrEqualTo($start))) {
             throw new InvalidArgumentException('Name the period a charge supplied by both ends, the end after the start, or by neither.');
@@ -1860,11 +2127,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         $failure = null;
 
         BillingConnection::connection()->afterCommit(function () use ($order, &$failure): void {
-            $mandate = PaymentMandate::defaultFor($order->owner_type, $order->owner_id, $this->provider);
-
-            $failure = $mandate instanceof PaymentMandate && $this->chargeableOffSession($mandate)
-                ? $this->collectChargeOfItsOwn($order, $mandate)
-                : 'no_usable_mandate';
+            $failure = $this->collectNow($order);
         });
 
         return new MandateCharge($order, $failure);
@@ -2106,8 +2369,9 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
     private function takenBackText(Subscription $subscription, Order $cycle): string
     {
         if (! $this->descriptions instanceof LineDescriptions) {
-            $from = $cycle->period_start?->toDateString() ?? '?';
-            $to = $cycle->period_end?->toDateString() ?? '?';
+            $books = new BooksZone($this->config);
+            $from = $cycle->period_start === null ? '?' : $books->dayOf($cycle->period_start)->toDateString();
+            $to = $cycle->period_end === null ? '?' : $books->dayOf($cycle->period_end)->toDateString();
 
             return "Payment taken back for the period from {$from} to {$to}";
         }
@@ -2286,11 +2550,18 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      * than racing on a read. An order that already exists and is not still open belongs to a completed
      * attempt and is left alone.
      *
+     * The subscription is read first, under a lock held until the claim commits. Where it no longer reads as it did when
+     * the cycle was priced ({@see self::stillAsPriced()}), nothing is created or reopened.
+     *
      * @param  list<OrderItemDraft>  $drafts
      */
     private function claimCycle(Subscription $subscription, Money $amount, array $drafts, Carbon $moment): ?Order
     {
         return BillingConnection::connection()->transaction(function () use ($subscription, $amount, $drafts, $moment): ?Order {
+            if (! $this->stillAsPriced($subscription, $moment, lock: true)) {
+                return null;
+            }
+
             $existing = Order::model()::query()
                 ->where('subscription_id', $subscription->getKey())
                 ->where('period_start', $subscription->current_period_start)
@@ -2336,12 +2607,17 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
                 //
                 // The payment reference goes as well, because it belongs to the attempt that failed. A claim
                 // that kept it would never count as abandoned if this attempt dies before the provider answers.
+                //
+                // The end of the period is written again with the amount. A subscription canceled to a moment
+                // inside its period since the first attempt is charged for the days up to it, and the document
+                // names those days and no others.
                 $existing->update([
                     'status' => OrderStatus::Processing,
                     'processed_at' => null,
                     'payment_reference' => null,
                     'total_minor' => $amount->minorUnits,
                     'currency' => $amount->currency,
+                    'period_end' => $subscription->endInsideItsPeriod() ?? $subscription->current_period_end,
                 ]);
 
                 $existing->items()->delete();
@@ -2375,10 +2651,82 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
 
             $this->allowances?->record($order, $drafts);
 
-            unset($moment);
-
             return $order;
-        });
+        }, LockedRow::ATTEMPTS);
+    }
+
+    /**
+     * Whether the row still reads as the subscription in hand did when it was read and priced, and is still one a run
+     * collects.
+     *
+     * Pricing runs the application's own steps and can take a while. `cancelNow()`, a plan change or a new contract on
+     * the same row in the meantime leaves what was priced out of date, so nothing is claimed for it, and where the row
+     * is still collected, the next run prices it again. Collected in advance, this run has already moved the next run to
+     * the end of the period it opened, so that period is made due again, unless an order holds it already. A cycle left
+     * out this way is logged.
+     */
+    private function stillAsPriced(Subscription $subscription, CarbonInterface $moment, bool $lock = false): bool
+    {
+        $query = Subscription::model()::query()->whereKey($subscription->getKey());
+        $row = ($lock ? $query->lockForUpdate() : $query)->first();
+
+        // The original values, not the current ones: a step may change the model it is handed without saving it.
+        if ($row instanceof Subscription && in_array($row->status, Subscription::COLLECTED_STATES, true)
+            && array_all(self::PRICED_FROM, fn (string $column): bool => $this->readsAs($subscription->getOriginal($column), $row->getAttribute($column)))) {
+            return true;
+        }
+
+        $scheduled = $subscription->scheduled_processing_at;
+
+        if ($row instanceof Subscription && $scheduled?->greaterThan($moment) === true && $this->readsAs($scheduled, $row->scheduled_processing_at)
+            && $this->orderOfTheCycle($row) === null) {
+            // Read without a lock, the row may have been ended or planned anew since, and is then left as it is.
+            $this->planTheNextRun($row, $moment, $scheduled);
+        }
+
+        Log::info('billing: a due cycle is skipped, because its subscription no longer reads as it did when the cycle was priced', [
+            'subscription' => $subscription->getKey(),
+        ]);
+
+        return false;
+    }
+
+    /**
+     * Plan the next run of a subscription at this moment, only while its row is still one a run collects, so that one
+     * ended since it was read, with `cancelNow()` for one, gets no next run. Given the run the row held when it was read,
+     * it has to hold that one still. The model in hand takes the moment where the row did.
+     */
+    private function planTheNextRun(Subscription $subscription, CarbonInterface $at, ?CarbonInterface $held = null): void
+    {
+        $query = Subscription::model()::query()
+            ->whereKey($subscription->getKey())
+            ->whereIn('status', Subscription::COLLECTED_STATES);
+
+        if ($held instanceof CarbonInterface) {
+            $query->where('scheduled_processing_at', $subscription->fromDateTime($held->copy()->utc()));
+        }
+
+        $utc = $at->copy()->utc();
+
+        if ($query->update(['scheduled_processing_at' => $subscription->fromDateTime($utc)]) === 1) {
+            $subscription->setAttribute('scheduled_processing_at', $utc);
+            $subscription->syncOriginalAttribute('scheduled_processing_at');
+        }
+    }
+
+    /**
+     * Whether two values of a column are the same: two moments by their second, anything else exactly.
+     *
+     * @param  mixed  $held  a column as the subscription in hand read it, of whatever type its cast gives it
+     * @param  mixed  $read  the same column as the row reads now
+     */
+    private function readsAs(mixed $held, mixed $read): bool
+    {
+        if ($held instanceof DateTimeInterface && $read instanceof DateTimeInterface) {
+            return $held->getTimestamp() === $read->getTimestamp();
+        }
+
+        return $held === $read;
     }
 
     /**
@@ -2398,7 +2746,7 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      *
      * So the read, the cap and the debit are one movement under the balance row's lock
      * ({@see CreditLedger::spendUpTo()}), and what makes spending first safe is that a refusal returns it
-     * ({@see self::returnCredit()}).
+     * ({@see SpentCredit}).
      *
      * ## What this trade costs, stated rather than hidden
      *
@@ -2489,31 +2837,6 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
     }
 
     /**
-     * Give the credit back, because the cycle it was spent on was never collected.
-     *
-     * Without this the customer pays twice: the debit landed, the provider refused the remainder, and the
-     * dunning retry reassembles the cycle from scratch, finds a balance of zero and charges the full amount
-     * — successfully. The credit is gone and the invoice is paid in full, behind a ledger entry that reads
-     * like a deliberate offset.
-     *
-     * The order is put back the way it was found, header and line together, so an operator looking at a
-     * failed order sees what was actually attempted rather than a credit that is no longer spent.
-     */
-    private function returnCredit(?Model $owner, Order $order, Money $spend): void
-    {
-        if (! $owner instanceof Model || ! $spend->isPositive()) {
-            return;
-        }
-
-        BillingConnection::connection()->transaction(function () use ($owner, $order, $spend): void {
-            $this->credit->credit($owner, $spend, CreditReason::ChargeOffsetReturned, CreditSource::for($order));
-
-            $order->items()->where('type', OrderItemType::Credit)->delete();
-            $order->update(['total_minor' => $order->total_minor + $spend->minorUnits]);
-        });
-    }
-
-    /**
      * Whether this subscription has never successfully collected anything.
      *
      * The second half of the test, and it needs the first: a status alone would put a subscriber who paid
@@ -2542,6 +2865,12 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
                 'processed_at' => Carbon::now(),
                 'payment_reference' => $reference,
             ]);
+
+            // `cancelNow()` ended the subscription while this payment was on its way. The money is booked, and the row
+            // stays as it is: ended, or taken over by a new subscription since.
+            if (WaivedOrders::waiverOf($order) instanceof Subscription) {
+                return;
+            }
 
             // The last cycle closes the subscription instead of opening another period. A cancellation made
             // it the last one: the period is collected now, and there is nothing after it to bill. Without
@@ -2639,7 +2968,10 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
     {
         $owner = $this->ownerOf($subscription);
 
-        if (! $this->interest instanceof DefaultInterest || ! $owner instanceof Model || ! $order->created_at instanceof CarbonInterface) {
+        // A cycle cancelNow() ended is booked when it is paid after all, and owes no interest. Asked of the order, so it
+        // is read now: the subscription in hand may be older than the cancellation.
+        if (! $this->interest instanceof DefaultInterest || ! $owner instanceof Model || ! $order->created_at instanceof CarbonInterface
+            || WaivedOrders::waiverOf($order) instanceof Subscription) {
             return;
         }
 
@@ -2663,7 +2995,12 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      * mandate has just worked, and the fee follows it.
      *
      * A refused charge goes back to open and waits for the next paid cycle. It never starts dunning of its own: a
-     * ladder climbed for a fee would add a fee for the fee, on a subscription that is paid up.
+     * ladder climbed for a fee would add a fee for the fee, on a subscription that is paid up. Where no subscription of
+     * the owner runs, it is tried again on the rungs of the ladder, without the mails, fees or interest of the dunning
+     * ({@see self::leaveOpen()}).
+     *
+     * A charge that carries a ladder starts it over with this attempt, so one that ran out does not keep a debit
+     * announced now from being drawn on its day.
      *
      * Each charge is claimed by moving it from open to processing in one statement, so two ticks paying two cycles of
      * the same owner cannot both charge it. A charge call that throws leaves its claim where it is, as it does for
@@ -2690,17 +3027,33 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         }
 
         foreach ($charges as $charge) {
+            if ($charge->retry_since instanceof CarbonInterface) {
+                $charge->update($this->ladderFromNow());
+            }
+
             $this->collectChargeOfItsOwn($charge, $mandate);
         }
     }
 
     /**
-     * Claim one open charge of its own and charge it, leaving it paid, in flight, or open again: the reason it is open
-     * again where the provider refused it, and null otherwise.
+     * Claim one open charge of its own and charge it, leaving it paid, in flight, or open: the reason it is open where the
+     * provider refused it or the notice of its direct debit has nobody to go to, and null otherwise.
      */
     private function collectChargeOfItsOwn(Order $charge, PaymentMandate $mandate): ?string
     {
-        if (! $this->chargeAnnounced($charge, $mandate)) {
+        $announced = $this->chargeAnnounced($charge, $mandate);
+
+        if ($announced === null) {
+            // Nobody to tell, so nothing announced the debit. It is not drawn unannounced, and the attempt counts as failed.
+            Log::warning('billing: a direct debit waits, its notice has nobody to go to', [
+                'order' => $charge->getKey(),
+            ]);
+            $this->leaveUncollected($charge, 'nobody_to_notify');
+
+            return 'nobody_to_notify';
+        }
+
+        if (! $announced) {
             return null;
         }
 
@@ -2726,12 +3079,16 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         $charge->refresh();
 
         try {
-            $result = $this->rails->offSessionCharge(
+            // Built before the question below, because reading the lines and the person's language can run the application's code.
+            $narrative = new ChargeNarrative($this->descriptionOfItsOwn($charge));
+
+            // `cancelNow()` closes open charges only, so one claimed just before it is closed here instead of drawn.
+            $result = WaivedOrders::waiverOf($charge) instanceof Subscription ? null : $this->rails->offSessionCharge(
                 $charge->total(),
                 $mandate->toReference(),
                 (string) $charge->id,
                 null,
-                new ChargeNarrative($this->descriptionOfItsOwn($charge)),
+                $narrative,
             );
         } catch (Throwable $failure) {
             Log::error('billing: a late fee or a proration could not be charged', [
@@ -2739,6 +3096,12 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
                 'provider' => $this->provider,
                 'exception' => $failure,
             ]);
+
+            return null;
+        }
+
+        if (! $result instanceof ChargeResult) {
+            $this->leaveOpen($charge, 'waived');
 
             return null;
         }
@@ -2756,9 +3119,14 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             return null;
         }
 
-        $charge->update(['status' => OrderStatus::Open]);
+        $reason = $result->failureReason ?? 'charge_refused';
 
-        return $result->failureReason ?? 'charge_refused';
+        // A charge cancelNow() waived meanwhile keeps the reference, so that the provider's report of this refusal finds
+        // it. Any other one gives the reference up again where it is left open.
+        $charge->update(['payment_reference' => $result->reference]);
+        $this->leaveOpen($charge, $reason);
+
+        return $reason;
     }
 
     /**
@@ -2901,6 +3269,9 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      *
      * Not when the cycle had its turn already, when the owner keeps no fallback that can be charged off-session, or when
      * the fallback is the mandate that just failed, which is what is left when it stood in for a revoked default.
+     *
+     * True as well where `cancelNow()` waived the cycle meanwhile: it is closed then, nothing is handed on, and no
+     * caller books a failure for it.
      */
     private function handToTheFallback(Subscription $subscription, Order $order, ?PaymentMandate $refused): bool
     {
@@ -2915,21 +3286,19 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
             return false;
         }
 
-        BillingConnection::connection()->transaction(function () use ($subscription, $order, $fallback): void {
-            $order->update([
-                'status' => OrderStatus::Failed,
-                'processed_at' => Carbon::now(),
-                'fallback_attempt' => FallbackAttempt::Due,
-                'fallback_mandate_reference' => $fallback->mandate_reference,
+        $handedOn = $this->writeFailedCycle($subscription, $order, [
+            'status' => OrderStatus::Failed,
+            'processed_at' => Carbon::now(),
+            'fallback_attempt' => FallbackAttempt::Due,
+            'fallback_mandate_reference' => $fallback->mandate_reference,
+        ], ['scheduled_processing_at' => Carbon::now()]);
+
+        if ($handedOn) {
+            Log::info('billing: the default could not pay a cycle, so its fallback is charged next', [
+                'subscription' => $subscription->getKey(),
+                'order' => $order->id,
             ]);
-
-            $subscription->update(['scheduled_processing_at' => Carbon::now()]);
-        });
-
-        Log::info('billing: the default could not pay a cycle, so its fallback is charged next', [
-            'subscription' => $subscription->getKey(),
-            'order' => $order->id,
-        ]);
+        }
 
         return true;
     }
@@ -2987,20 +3356,20 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
      */
     private function recordFailure(Subscription $subscription, Order $order, Money $amount, string $reason): void
     {
-        BillingConnection::connection()->transaction(function () use ($subscription, $order): void {
-            $order->update(['status' => OrderStatus::Failed, 'processed_at' => Carbon::now()]);
+        $since = $subscription->delinquent_since ?? Carbon::now();
 
-            $since = $subscription->delinquent_since ?? Carbon::now();
+        $inArrears = $this->writeFailedCycle($subscription, $order, ['status' => OrderStatus::Failed, 'processed_at' => Carbon::now()], [
+            'status' => SubscriptionState::PastDue->value,
+            'delinquent_since' => $since,
+            // Without this the cycle was never retried at all: the row kept the due date it had
+            // already been processed on, the claim refused to reopen a failed order, and the
+            // subscriber sat in past_due while nobody ever collected again.
+            'scheduled_processing_at' => $this->nextAttemptAfter($since),
+        ]);
 
-            $subscription->update([
-                'status' => SubscriptionState::PastDue->value,
-                'delinquent_since' => $since,
-                // Without this the cycle was never retried at all: the row kept the due date it had
-                // already been processed on, the claim refused to reopen a failed order, and the
-                // subscriber sat in past_due while nobody ever collected again.
-                'scheduled_processing_at' => $this->nextAttemptAfter($since),
-            ]);
-        });
+        if (! $inArrears) {
+            return;
+        }
 
         Log::info('billing: a due cycle was not collected', [
             'subscription' => $subscription->getKey(),
@@ -3009,6 +3378,40 @@ final readonly class LocalBillingEngine implements BillingEngine, ChargesOnTheMa
         ]);
 
         Event::dispatch(new PaymentFailed((string) $subscription->owner_id, $amount, (string) $order->id, ownerType: $subscription->owner_type));
+    }
+
+    /**
+     * Write a cycle's failed order and then what follows for its subscription, or say false where `cancelNow()` waived
+     * the cycle meanwhile ({@see WaivedOrders}): the subscription is left as it is then, and the order is closed as a
+     * refused cycle of it is.
+     *
+     * The subscription's row is locked before the order is written, the sequence in which `cancelNow()` takes the two.
+     *
+     * @param  array<string, mixed>  $failed  what is written to the order
+     * @param  array<string, mixed>  $follows  what is written to the subscription
+     */
+    private function writeFailedCycle(Subscription $subscription, Order $order, array $failed, array $follows): bool
+    {
+        return BillingConnection::connection()->transaction(function () use ($subscription, $order, $failed, $follows): bool {
+            $row = Subscription::model()::query()->whereKey($subscription->getKey())->lockForUpdate();
+            $row->first();
+
+            $order->update($failed);
+
+            // Read again, and locked: a listener on the order may have ended the subscription just now, and inside an
+            // outer transaction MySQL answers a plain read with the row as that transaction first saw it.
+            $current = $row->first();
+
+            if ($current instanceof Subscription && WaivedOrders::covers($current, $order)) {
+                $this->closeRefusedCycle($order, $current);
+
+                return false;
+            }
+
+            $subscription->update($follows);
+
+            return true;
+        });
     }
 
     /**
